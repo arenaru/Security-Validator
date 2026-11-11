@@ -13,11 +13,12 @@ class _FakeResponse:
     requests populates when allow_redirects=True.
     """
 
-    def __init__(self, status_code, reason="OK", url=None, history=()):
+    def __init__(self, status_code, reason="OK", url=None, history=(), text=""):
         self.status_code = status_code
         self.reason = reason
         self.url = url or ""
         self.history = list(history)
+        self.text = text
 
 
 def test_redirect_reports_both_first_and_final_code(monkeypatch):
@@ -299,3 +300,112 @@ def test_informational_module_does_not_degrade_domain_worst(monkeypatch):
     finished = _run_response_code_job(monkeypatch)
 
     assert finished.domain_worst == {}
+
+
+# --- Placeholder / no-live-site detection -----------------------------------
+
+# Trimmed copy of a real cPanel "SORRY!" page that answers HTTP 200.
+CPANEL_SORRY_PAGE = """<!DOCTYPE html>
+<html><head><title>Default Web Site Page</title></head>
+<body>
+<div class="container"><span class="sorry-text">SORRY!</span>
+<section class="contact-info">If you are the owner of this website, please
+contact your hosting provider</section></div>
+<img src="/img-sys/server_misconfigured.png"/>
+<img src="/img-sys/powered_by_cpanel.svg" height="20" alt="cPanel, L.L.C." />
+</body></html>"""
+
+
+def _check_body(monkeypatch, body, status=200, reason="OK"):
+    monkeypatch.setattr(
+        responseCode.requests, "get",
+        lambda url, **kwargs: _FakeResponse(status, reason, url="https://example.com", text=body),
+    )
+    return responseCode.check_response_code("example.com")
+
+
+def test_cpanel_default_page_is_noted_as_no_live_site(monkeypatch):
+    result = _check_body(monkeypatch, CPANEL_SORRY_PAGE)
+
+    assert result["Final Code"] == 200
+    assert result["Placeholder"] == "cPanel default page"
+    assert result["Message"] == "HTTP 200 OK [no live site: cPanel default page]"
+
+
+def test_placeholder_note_keeps_status_codes_untouched(monkeypatch):
+    """The note is annotation only: codes and severity-free shape are unchanged."""
+    result = _check_body(monkeypatch, CPANEL_SORRY_PAGE)
+
+    assert result["Status Code"] == 200
+    assert "Status" not in result
+    assert "Severity" not in result
+
+
+def test_placeholder_categories(monkeypatch):
+    cases = {
+        "account suspended":
+            '<html><body><a href="/cgi-sys/suspendedpage.cgi">x</a></body></html>',
+        "parked / for-sale domain":
+            "<html><title>example.com</title><body>This domain is for sale! "
+            "Buy this domain today.</body></html>",
+        "default web server page":
+            "<html><head><title>Welcome to nginx!</title></head>"
+            "<body><h1>Welcome to nginx!</h1></body></html>",
+        "under construction / coming soon":
+            "<html><head><title>Coming Soon</title></head><body>Stay tuned.</body></html>",
+    }
+    for label, body in cases.items():
+        result = _check_body(monkeypatch, body)
+        assert result.get("Placeholder") == label, (label, result)
+        assert result["Message"].endswith(f"[no live site: {label}]")
+
+
+def test_apache_it_works_page_is_flagged(monkeypatch):
+    result = _check_body(monkeypatch, "<html><body><h1>It works!</h1></body></html>")
+
+    assert result["Placeholder"] == "default web server page"
+
+
+def test_real_page_mentioning_coming_soon_is_not_flagged(monkeypatch):
+    """Weak phrases only count in the <title> or on a thin page."""
+    article = "Our quarterly roadmap covers payments, search and reporting. " * 80
+    body = (
+        "<html><head><title>Acme Corp - Products</title></head><body>"
+        f"<p>{article}</p><p>New mobile app coming soon.</p>"
+        f"<p>Our hosting partner's account suspended policy is documented here.</p>"
+        "</body></html>"
+    )
+
+    result = _check_body(monkeypatch, body)
+
+    assert "Placeholder" not in result
+    assert result["Message"] == "HTTP 200 OK"
+
+
+def test_placeholder_body_on_error_code_is_not_annotated(monkeypatch):
+    """A 4xx/5xx already says the site is not serving; no extra note."""
+    result = _check_body(monkeypatch, CPANEL_SORRY_PAGE, status=404, reason="Not Found")
+
+    assert "Placeholder" not in result
+    assert result["Message"] == "HTTP 404 Not Found"
+
+
+def test_placeholder_note_follows_redirect_to_default_page(monkeypatch):
+    hop = _FakeResponse(301, "Moved Permanently", url="http://example.com")
+    monkeypatch.setattr(
+        responseCode.requests, "get",
+        lambda url, **kwargs: _FakeResponse(
+            200, "OK", url="https://example.com/", history=[hop], text=CPANEL_SORRY_PAGE,
+        ),
+    )
+
+    result = responseCode.check_response_code("example.com")
+
+    assert result["Message"] == "HTTP 301 -> 200 OK [no live site: cPanel default page]"
+
+
+def test_response_without_body_is_not_annotated(monkeypatch):
+    result = _check_body(monkeypatch, "")
+
+    assert "Placeholder" not in result
+    assert result["Message"] == "HTTP 200 OK"
