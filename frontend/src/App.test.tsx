@@ -82,18 +82,6 @@ describe('App', () => {
     expect(withResults).toHaveLength(1)
   })
 
-  it('keeps the Excel download off for a failed scan', async () => {
-    const failed: ScanStatusResponse = {
-      ...finishedWithoutResults, status: 'failed', skippedTargets: [],
-      results: { HSTS: [{ module: 'HSTS', target: 'a', status: 'secure', details: '', raw: {} }] } as unknown as ScanStatusResponse['results'],
-    }
-    vi.spyOn(scanApi, 'getScanStatus').mockResolvedValue(failed)
-    startScan()
-
-    const download = await screen.findByRole('button', { name: /Download Excel/ }, { timeout: 3000 })
-    expect((download as HTMLButtonElement).disabled).toBe(true)
-  })
-
   it('shows why the scan cannot start next to the field instead of disabling the button', () => {
     render(<App />)
     const start = screen.getByRole('button', { name: /Start security scan/ })

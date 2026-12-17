@@ -1,9 +1,7 @@
 import { useState, useEffect } from 'react'
 import {
   AlertTriangle,
-  Download,
   Loader2,
-  Printer,
   RotateCcw,
   Shield,
 } from 'lucide-react'
@@ -36,15 +34,12 @@ function App() {
   const [scanId, setScanId] = useState<string | null>(null)
   const [scanStatus, setScanStatus] = useState<ScanStatusResponse | null>(null)
   const [isLoading, setIsLoading] = useState(false)
-  const [isDownloading, setIsDownloading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [connectionLost, setConnectionLost] = useState(false)
   const [resultsView, setResultsView] = useState<ResultsView>('target')
 
   const isScanning = scanStatus?.status === 'running' || scanStatus?.status === 'pending'
   const isFinished = scanStatus?.status === 'done' || scanStatus?.status === 'partial' || scanStatus?.status === 'failed'
-  // The server only builds a report for scans that produced results
-  const canDownload = scanStatus?.status === 'done' || scanStatus?.status === 'partial'
 
   // Long scans run in a background tab: show progress and the outcome in the tab title
   useEffect(() => {
@@ -168,32 +163,6 @@ function App() {
     setError(null)
   }
 
-  const handleDownloadReport = async () => {
-    if (!scanId) return
-    try {
-      setIsDownloading(true)
-      const blob = await scanApi.downloadReport(scanId)
-      const url = window.URL.createObjectURL(blob)
-      const a = document.createElement('a')
-      a.href = url
-      a.download = `SecVal_Scan_Report_${scanId.slice(0, 8)}.xlsx`
-      document.body.appendChild(a)
-      a.click()
-      document.body.removeChild(a)
-      window.URL.revokeObjectURL(url)
-    } catch (err) {
-      console.error('Error downloading report:', err)
-      // The client error already carries the server's reason when there is one
-      setError(err instanceof Error && err.message ? err.message : 'The Excel report could not be downloaded')
-    } finally {
-      setIsDownloading(false)
-    }
-  }
-
-  const handlePrint = () => {
-    window.print()
-  }
-
   const hasResults = Boolean(scanStatus?.results && Object.keys(scanStatus.results).length > 0)
 
   return (
@@ -206,35 +175,6 @@ function App() {
           </div>
 
           <div className="flex items-center gap-2 no-print">
-            {hasResults && (
-              <>
-                <button
-                  type="button"
-                  onClick={handlePrint}
-                  className="btn-secondary"
-                  title="Print or save the report as PDF"
-                >
-                  <Printer size={16} className="text-fg-2" aria-hidden="true" />
-                  <span className="hidden sm:inline">Print / PDF</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={handleDownloadReport}
-                  disabled={isDownloading || !canDownload}
-                  className="btn-primary h-10 sm:h-8 px-3 text-[13px]"
-                  title="Download the full report as Excel (.xlsx)"
-                >
-                  {isDownloading ? (
-                    <Loader2 size={16} className="animate-spin" aria-hidden="true" />
-                  ) : (
-                    <Download size={16} aria-hidden="true" />
-                  )}
-                  <span className="hidden sm:inline">{isDownloading ? 'Downloading' : 'Download Excel'}</span>
-                </button>
-              </>
-            )}
-
             {/* The one place to start over; while a scan runs it also stops it (after a confirm) */}
             {(isFinished || isScanning) && (
               <button

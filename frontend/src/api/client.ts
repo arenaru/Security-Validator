@@ -157,16 +157,4 @@ export const scanApi = {
       throw toApiError(err, 'Failed to cancel the scan.')
     }
   },
-
-  // Download XLSX report
-  async downloadReport(scanId: string): Promise<Blob> {
-    try {
-      const { data } = await client.get(`/scans/${scanId}/report.xlsx`, {
-        responseType: 'blob',
-      })
-      return data
-    } catch (err) {
-      throw toApiError(err, 'Failed to download the report.')
-    }
-  },
 }
