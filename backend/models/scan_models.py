@@ -3,8 +3,10 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
-from typing import Any
+from typing import Annotated, Any
 from uuid import uuid4
+
+from pydantic import Field
 
 
 MODULE_NAMES: tuple[str, ...] = (
@@ -70,11 +72,11 @@ def normalize_result_status(raw_status: str | None) -> ResultStatus:
 
     if value in {"valid", "safe", "secure", "ok"}:
         return ResultStatus.SECURE
-    if value in {"warning", "warn", "expired", "invalid_status", "not found", "tls_error"}:
+    if value in {"warning", "warn", "expired", "invalid_status", "not found", "tls_error", "disclosure"}:
         return ResultStatus.WARNING
     if value in {"insecure", "vulnerable", "critical"}:
         return ResultStatus.INSECURE
-    if value in {"error", "failed", "dns_error", "timeout"}:
+    if value in {"error", "failed", "dns_error", "timeout", "connection_error", "request_error"}:
         return ResultStatus.ERROR
 
     return ResultStatus.INFO
@@ -82,9 +84,9 @@ def normalize_result_status(raw_status: str | None) -> ResultStatus:
 
 @dataclass(slots=True)
 class ScanOptions:
-    timeout_seconds: int = 600
-    parallelism: int = 6
-    allow_private_targets: bool = False
+    # Bounds are enforced when FastAPI parses a request body.
+    timeout_seconds: Annotated[int, Field(ge=5, le=3600)] = 600
+    parallelism: Annotated[int, Field(ge=1, le=32)] = 6
 
 
 @dataclass(slots=True)

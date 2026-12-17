@@ -3,9 +3,10 @@ from __future__ import annotations
 
 import logging
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Response, status
 
 from backend.models.scan_models import utc_now
 from backend.schemas.scan_schemas import (
@@ -22,6 +23,11 @@ from backend.services.scan_service import ScanService
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api", tags=["scans"])
+
+# Scans run for minutes. A dedicated pool caps how many run at once (the rest
+# stay "pending") and keeps them out of the threads that serve requests.
+MAX_CONCURRENT_SCANS = 2
+_scan_pool = ThreadPoolExecutor(max_workers=MAX_CONCURRENT_SCANS, thread_name_prefix="scan")
 
 
 def get_scan_service() -> ScanService:
@@ -52,14 +58,13 @@ async def get_health() -> HealthResponse:
 
 
 @router.post("/scans", response_model=ScanAcceptedResponse, status_code=status.HTTP_202_ACCEPTED)
-async def create_scan(
+def create_scan(
     request: ScanCreateRequest,
-    background_tasks: BackgroundTasks,
     service: ScanService = Depends(get_scan_service),
 ) -> ScanAcceptedResponse:
     try:
         job = service.create_job(request)
-        background_tasks.add_task(service.run_scan, job.scan_id)
+        _scan_pool.submit(service.run_scan, job.scan_id)
         return ScanAcceptedResponse(
             scan_id=job.scan_id,
             status=job.status,
@@ -102,7 +107,7 @@ async def get_scan_summary(
 
 
 @router.get("/scans/{scan_id}/report.xlsx", tags=["reports"])
-async def download_scan_report(
+def download_scan_report(
     scan_id: str,
     service: ScanService = Depends(get_scan_service),
 ) -> Response:

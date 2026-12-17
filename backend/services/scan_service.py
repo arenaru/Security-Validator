@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from io import BytesIO
 
 import pandas as pd
+from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
 from openpyxl.styles import Font, PatternFill
 
 from backend.models.scan_models import INFORMATIONAL_MODULES, ModuleError, ModuleResult, ResultStatus, ScanJob, ScanJobStatus, ScanOptions, SkippedTarget, TARGET_BATCH_SIZE, TRUE_POSITIVE_STATUSES, utc_now
@@ -21,6 +22,7 @@ from backend.utils.scanner_engine import iter_scanning_engine_results
 from backend.utils.target_resolver import (
 	UnsafeTargetError,
 	partition_by_reachability,
+	private_targets_allowed,
 	probe_targets,
 	resolve_targets,
 	validate_target_safety,
@@ -42,6 +44,14 @@ _CODE_CELL_STYLES: dict[str, tuple[PatternFill, str]] = {
 }
 
 
+def _safe_cell(value: object) -> object:
+	"""Scanned servers control much of this text: keep it from breaking or scripting the sheet."""
+	if not isinstance(value, str):
+		return value
+	value = ILLEGAL_CHARACTERS_RE.sub("", value)
+	return f"'{value}" if value.startswith("=") else value
+
+
 class InMemoryScanStore:
 	"""Simple in-memory store for scan jobs. No database required."""
 
@@ -50,12 +60,13 @@ class InMemoryScanStore:
 
 	def _evict_expired(self, ttl_seconds: int = _STORE_TTL_SECONDS) -> None:
 		cutoff = utc_now().timestamp() - ttl_seconds
+		# Snapshot: other request and scan threads add jobs while we iterate.
 		expired = [
-			scan_id for scan_id, job in self._jobs.items()
+			scan_id for scan_id, job in list(self._jobs.items())
 			if job.updated_at.timestamp() < cutoff
 		]
 		for scan_id in expired:
-			del self._jobs[scan_id]
+			self._jobs.pop(scan_id, None)
 
 	def save(self, job: ScanJob) -> None:
 		self._evict_expired()
@@ -85,7 +96,7 @@ class ScanService:
 
 		valid_targets, skipped = self._validate_targets(
 			clean_targets,
-			allow_private=options.allow_private_targets,
+			allow_private=private_targets_allowed(),
 			workers=max(1, options.parallelism),
 		)
 
@@ -294,10 +305,10 @@ class ScanService:
 	def _generic_row(self, item: ModuleResult) -> dict[str, object]:
 		return {
 			"module": item.module,
-			"target": item.target,
+			"target": _safe_cell(item.target),
 			"status": item.status.value,
-			"details": item.details,
-			"vuln_name": item.vuln_name,
+			"details": _safe_cell(item.details),
+			"vuln_name": _safe_cell(item.vuln_name),
 		}
 
 	def _spec_row(
@@ -312,7 +323,7 @@ class ScanService:
 				row[header] = row_number
 				continue
 			value = resolve_cell(item.raw, keys)
-			row[header] = "N/A" if value is None else value
+			row[header] = "N/A" if value is None else _safe_cell(value)
 		return row
 
 	def _fill_code_cells(

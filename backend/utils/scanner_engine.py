@@ -28,7 +28,9 @@ def iter_scanning_engine_results(targets_list, selected_scans, timeout=None, par
     already running a module cannot be force-killed and finish in the background.
     """
 
-    executor = concurrent.futures.ThreadPoolExecutor()
+    # One worker per module: the default size follows the CPU count, which on a
+    # small server left modules queued until the job timeout cancelled them.
+    executor = concurrent.futures.ThreadPoolExecutor(max_workers=max(1, len(selected_scans)))
     try:
         future_to_scan_type = {}
 

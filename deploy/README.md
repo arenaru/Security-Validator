@@ -59,6 +59,30 @@ sudo rm -f /etc/nginx/sites-enabled/default   # buang default page
 
 ---
 
+## 3b. Bikin login (WAJIB)
+
+Config nginx minta username/password untuk semua halaman dan `/api`.
+Tanpa file password ini, semua request ditolak.
+
+```bash
+sudo apt install -y apache2-utils
+sudo htpasswd -c /etc/nginx/secval.htpasswd <username>   # tanpa -c untuk nambah user
+```
+
+**Udah pernah deploy?** `deploy.sh` ga nyentuh config nginx, dan jangan
+`cp` ulang `secval.conf` (block SSL dari certbot bakal ketimpa). Bikin file
+password di atas, lalu tambahin manual ke `server` block 443 di
+`/etc/nginx/sites-available/secval`:
+
+```nginx
+auth_basic           "SecVal";
+auth_basic_user_file /etc/nginx/secval.htpasswd;
+```
+
+Terus `sudo nginx -t && sudo systemctl reload nginx`.
+
+---
+
 ## 4. Build frontend + up backend
 
 ```bash
@@ -73,7 +97,7 @@ Script ini: build frontend -> copy ke `/var/www/secval`, up backend
 ## 5. Tes HTTP dulu (sebelum SSL)
 
 ```bash
-curl -I http://secval.my.id
+curl -I -u <username> http://secval.my.id
 ```
 
 Harus balik `200 OK` dan frontend muncul kalau dibuka di browser
@@ -105,8 +129,9 @@ sudo certbot renew --dry-run
 ## 7. Verifikasi
 
 ```bash
-curl -I https://secval.my.id            # 200, pakai TLS
-curl    https://secval.my.id/api/health # respons backend
+curl -I https://secval.my.id                           # 401 (login aktif)
+curl -I -u <username> https://secval.my.id             # 200, pakai TLS
+curl    -u <username> https://secval.my.id/api/health  # respons backend
 ```
 
 Buka `https://secval.my.id` di browser -> harus ada gembok (secure),

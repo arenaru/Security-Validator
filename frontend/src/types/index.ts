@@ -4,7 +4,6 @@ export interface ScanCreateRequest {
   options?: {
     timeout_seconds?: number
     parallelism?: number
-    allow_private_targets?: boolean
   }
 }
 
@@ -91,7 +90,7 @@ export interface ModuleCategoryDef {
 export const MODULE_CATEGORIES: ModuleCategoryDef[] = [
   {
     id: 'ssl-tls',
-    title: 'SSL / TLS Security',
+    title: 'SSL / TLS',
     description: 'Sertifikat SSL, hostname mismatch, dan protokol usang (SSLv3, TLS 1.0/1.1)',
     icon: 'Shield',
     modules: [
@@ -104,7 +103,7 @@ export const MODULE_CATEGORIES: ModuleCategoryDef[] = [
   },
   {
     id: 'web-headers',
-    title: 'Web & Headers Security',
+    title: 'Web & headers',
     description: 'Response code server, HSTS, dan missing security headers (CSP, X-Frame, dll.)',
     icon: 'Globe',
     modules: [
@@ -115,7 +114,7 @@ export const MODULE_CATEGORIES: ModuleCategoryDef[] = [
   },
   {
     id: 'cookies',
-    title: 'Cookie & Session Security',
+    title: 'Cookie & session',
     description: 'Proteksi flag Secure dan HttpOnly pada cookies untuk mencegah XSS & man-in-the-middle',
     icon: 'Cookie',
     modules: [
@@ -125,7 +124,7 @@ export const MODULE_CATEGORIES: ModuleCategoryDef[] = [
   },
   {
     id: 'framework-leaks',
-    title: 'Framework & Info Leaks',
+    title: 'Framework & info leak',
     description: 'Deteksi debug mode bocor (Laravel, Node.js), versi PHP terekspos, dan lookup IP',
     icon: 'Server',
     modules: [
@@ -148,15 +147,15 @@ export interface ScanPreset {
 export const SCAN_PRESETS: ScanPreset[] = [
   {
     id: 'full',
-    name: 'Full Audit',
-    badge: `${MODULE_NAMES.length} Modul`,
+    name: 'Lengkap',
+    badge: `${MODULE_NAMES.length} modul`,
     description: 'Pemeriksaan keamanan lengkap seluruh modul',
     modules: [...MODULE_NAMES],
   },
   ...MODULE_CATEGORIES.map((cat): ScanPreset => ({
     id: cat.id,
     name: cat.title,
-    badge: `${cat.modules.length} Modul`,
+    badge: `${cat.modules.length} modul`,
     description: cat.description,
     modules: [...cat.modules],
   })),

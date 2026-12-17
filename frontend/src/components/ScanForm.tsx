@@ -1,18 +1,15 @@
 import { useState, useId, useRef } from 'react'
 import {
   AlertTriangle,
-  Check,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
   Cookie,
   Globe,
   Loader2,
-  Play,
+  Lock,
   RotateCcw,
   Server,
-  Shield,
-  Sparkles,
   Trash2,
   Upload,
 } from 'lucide-react'
@@ -75,15 +72,15 @@ function SkippedList({ entries }: { entries: SkippedEntry[] }) {
   for (const entry of entries) groups.set(entry.reason, [...(groups.get(entry.reason) ?? []), entry])
 
   return (
-    <details className="text-xs text-slate-400 mt-1.5">
-      <summary className="cursor-pointer hover:text-slate-200">Lihat {entries.length} entri yang dilewati</summary>
-      <dl className="mt-1.5 space-y-1.5 pl-3 border-l border-slate-800">
+    <details className="text-xs text-fg-2 mt-2">
+      <summary className="cursor-pointer rounded hover:text-fg focus-ring">Lihat {entries.length} entri yang dilewati</summary>
+      <dl className="mt-2 space-y-2 pl-3 border-l border-white/[0.08]">
         {[...groups].map(([reason, items]) => (
           <div key={reason}>
-            <dt className="font-semibold text-slate-300">
-              {SKIP_LABELS[reason]} ({items.length})
+            <dt className="font-medium text-fg">
+              {SKIP_LABELS[reason]} <span className="font-mono text-fg-3 tabular-nums">{items.length}</span>
             </dt>
-            <dd className="font-mono break-all">
+            <dd className="font-mono break-all text-fg-3">
               {items
                 .slice(0, MAX_SKIPPED_SHOWN)
                 .map(item => (item.detail ? `${item.value} (${item.detail})` : item.value))
@@ -220,49 +217,44 @@ export function ScanForm({
     onSubmit(validTargets, selectedModules)
   }
 
-  // Collapsed Banner View (when results exist or scanning)
+  const CATEGORY_ICON: Record<string, typeof Lock> = {
+    'ssl-tls': Lock,
+    'web-headers': Globe,
+    cookies: Cookie,
+  }
+
+  // Collapsed summary (when results exist or a scan is running)
   if (collapsed && (hasResults || isScanning)) {
     return (
-      <div className="card p-4 border-slate-800 bg-slate-900/70 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="flex items-center gap-3">
-          <div className="h-9 w-9 rounded-lg bg-blue-600/20 border border-blue-500/30 flex items-center justify-center text-blue-400">
-            <Shield size={18} />
+      <div className="card px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="min-w-0 space-y-0.5">
+          <div className="flex items-baseline gap-3 flex-wrap">
+            <span className="text-sm font-medium text-fg">{validTargets.length} target dipindai</span>
+            <span className="text-xs text-fg-3 tabular-nums">
+              {selectedModules.length} dari {MODULE_NAMES.length} modul
+            </span>
           </div>
-          <div>
-            <div className="flex items-center gap-2 flex-wrap">
-              <span className="text-sm font-bold text-slate-100">
-                {validTargets.length} Target Dipindai
-              </span>
-              <span className="text-xs text-slate-400">
-                ({selectedModules.length} dari {MODULE_NAMES.length} modul aktif)
-              </span>
-            </div>
-            <p className="text-xs text-slate-400 font-mono truncate max-w-md">
-              {validTargets.slice(0, 3).join(', ')}
-              {validTargets.length > 3 ? ` +${validTargets.length - 3} lainnya` : ''}
-            </p>
-          </div>
+          <p className="text-xs text-fg-2 font-mono truncate max-w-xl">
+            {validTargets.slice(0, 3).join(', ')}
+            {validTargets.length > 3 ? ` +${validTargets.length - 3} lainnya` : ''}
+          </p>
         </div>
 
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setCollapsed(false)}
-            className="btn-secondary px-3 py-1.5 text-xs inline-flex items-center gap-1.5"
-          >
-            <span>Ubah Target / Modul</span>
-            <ChevronDown size={14} />
+        <div className="flex items-center gap-2 shrink-0">
+          <button type="button" onClick={() => setCollapsed(false)} className="btn-secondary">
+            Ubah target / modul
+            <ChevronDown size={16} className="text-fg-3" aria-hidden="true" />
           </button>
 
           {onResetScan && (
             <button
               type="button"
               onClick={onResetScan}
-              className="px-3 py-1.5 rounded-lg text-xs font-medium text-slate-400 hover:text-slate-100 hover:bg-slate-800 transition-colors inline-flex items-center gap-1"
+              className="btn-link h-8 px-2"
               title="Reset dan mulai pengujian baru"
             >
-              <RotateCcw size={13} />
-              <span>Scan Baru</span>
+              <RotateCcw size={14} aria-hidden="true" />
+              Scan baru
             </button>
           )}
         </div>
@@ -270,40 +262,33 @@ export function ScanForm({
     )
   }
 
+  const importToneClass =
+    importStatus?.tone === 'success' ? 'text-sev-secure' : importStatus?.tone === 'warning' ? 'text-sev-warning' : 'text-sev-insecure'
+
   return (
-    <form onSubmit={handleSubmit} className="card p-5 space-y-6">
-      {/* Top Header */}
-      <div className="flex items-center justify-between border-b border-slate-800 pb-3">
-        <div>
-          <h2 className="text-base font-bold text-slate-100 flex items-center gap-2">
-            <Shield size={18} className="text-blue-500" />
-            <span>Konfigurasi Pemeriksaan Keamanan</span>
-          </h2>
-          <p className="text-xs text-slate-400 mt-0.5">
-            Tentukan target domain dan pilih modul kerentanan yang ingin diuji.
-          </p>
+    <form onSubmit={handleSubmit} className="card">
+      <div className="flex items-start justify-between gap-4 px-6 pt-5 pb-4 border-b border-white/[0.08]">
+        <div className="space-y-1">
+          <h2 className="text-base font-medium text-fg">Konfigurasi scan</h2>
+          <p className="text-[13px] text-fg-2">Target dan modul yang akan diuji</p>
         </div>
 
         {(hasResults || isScanning) && (
-          <button
-            type="button"
-            onClick={() => setCollapsed(true)}
-            className="text-xs text-slate-400 hover:text-slate-200 inline-flex items-center gap-1"
-          >
-            <span>Tutup Panel</span>
-            <ChevronUp size={14} />
+          <button type="button" onClick={() => setCollapsed(true)} className="btn-link">
+            Tutup panel
+            <ChevronUp size={14} aria-hidden="true" />
           </button>
         )}
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        {/* Left Column: Targets Input (5 cols) */}
-        <div className="lg:col-span-5 space-y-3 flex flex-col">
-          <div className="flex items-center justify-between">
-            <label htmlFor={formId} className="text-xs font-semibold text-slate-200 uppercase tracking-wider">
-              Target Pengujian (Domain / URL)
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 p-6">
+        {/* Targets */}
+        <div className="lg:col-span-5 flex flex-col gap-3">
+          <div className="flex items-center justify-between gap-3 h-6">
+            <label htmlFor={formId} className="field-label">
+              Target
             </label>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-4">
               <input
                 ref={fileInputRef}
                 id={fileInputId}
@@ -319,30 +304,29 @@ export function ScanForm({
                 onClick={() => fileInputRef.current?.click()}
                 disabled={isImporting}
                 aria-describedby={importStatus ? importStatusId : undefined}
-                className="text-[11px] text-blue-400 hover:text-blue-300 disabled:opacity-50 disabled:cursor-wait inline-flex items-center gap-1 transition-colors"
+                className="btn-link"
                 title="Impor target dari laporan scanner (Acunetix, Burp, Nessus, Nmap, ZAP, atau file teks)"
               >
-                {isImporting ? <Loader2 size={12} className="animate-spin" /> : <Upload size={12} />}
-                {isImporting ? 'Mengimpor...' : 'Impor File'}
+                {isImporting ? <Loader2 size={14} className="animate-spin" aria-hidden="true" /> : <Upload size={14} aria-hidden="true" />}
+                {isImporting ? 'Mengimpor' : 'Impor file'}
               </button>
               <button
                 type="button"
                 onClick={handleLoadSample}
-                className="text-[11px] text-blue-400 hover:text-blue-300 inline-flex items-center gap-1 transition-colors"
-                title="Isi otomatis dengan contoh domain demo"
+                className="btn-link"
+                title="Isi dengan contoh domain demo"
               >
-                <Sparkles size={12} />
-                Contoh Demo
+                Contoh
               </button>
               {targetsInput && (
                 <button
                   type="button"
                   onClick={handleClearTargets}
-                  className="text-[11px] text-slate-400 hover:text-red-400 inline-flex items-center gap-1 transition-colors"
-                  title="Kosongkan teks target"
+                  className="btn-link hover:text-sev-insecure"
+                  title="Kosongkan daftar target"
                 >
-                  <Trash2 size={12} />
-                  Bersihkan
+                  <Trash2 size={14} aria-hidden="true" />
+                  Kosongkan
                 </button>
               )}
             </div>
@@ -354,35 +338,23 @@ export function ScanForm({
             onChange={(e) => setTargetsInput(e.target.value)}
             placeholder={`example.com\nhttps://api.domain.id\nsubdomain.target.org`}
             rows={8}
-            className="input-field flex-1 font-mono text-xs resize-y min-h-[160px] leading-relaxed"
+            className="input-field flex-1 font-mono text-xs leading-5 resize-y min-h-[160px]"
           />
 
-          <div className="flex items-center justify-between text-xs text-slate-400 pt-1">
-            <span>Satu domain atau URL per baris</span>
-            <span
-              className={`font-semibold ${
-                validTargets.length > 0 ? 'text-blue-400' : 'text-slate-500'
-              }`}
-            >
-              {validTargets.length} target terdeteksi
+          <div className="flex items-center justify-between text-xs">
+            <span className="text-fg-3">Satu domain atau URL per baris</span>
+            <span className={`font-mono tabular-nums ${validTargets.length > 0 ? 'text-fg' : 'text-fg-3'}`}>
+              {validTargets.length} target
             </span>
           </div>
 
           <div id={importStatusId} role="status" aria-live="polite">
             {importStatus && (
-              <p
-                className={`text-xs flex items-start gap-1.5 rounded-md border px-2.5 py-2 ${
-                  importStatus.tone === 'success'
-                    ? 'text-emerald-300 border-emerald-500/30 bg-emerald-500/10'
-                    : importStatus.tone === 'warning'
-                      ? 'text-amber-300 border-amber-500/30 bg-amber-500/10'
-                      : 'text-red-300 border-red-500/30 bg-red-500/10'
-                }`}
-              >
+              <p className="flex items-start gap-2 rounded-lg border border-white/[0.08] bg-ink-950 px-3 py-2 text-xs text-fg-2">
                 {importStatus.tone === 'success' ? (
-                  <CheckCircle2 size={14} className="shrink-0 mt-px" aria-hidden="true" />
+                  <CheckCircle2 size={14} className={`shrink-0 mt-px ${importToneClass}`} aria-hidden="true" />
                 ) : (
-                  <AlertTriangle size={14} className="shrink-0 mt-px" aria-hidden="true" />
+                  <AlertTriangle size={14} className={`shrink-0 mt-px ${importToneClass}`} aria-hidden="true" />
                 )}
                 <span>{importStatus.message}</span>
               </p>
@@ -391,74 +363,53 @@ export function ScanForm({
           </div>
         </div>
 
-        {/* Right Column: Presets & Module Categories (7 cols) */}
-        <div className="lg:col-span-7 space-y-4">
-          {/* 1-Click Presets */}
-          <div className="space-y-2">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-slate-200 uppercase tracking-wider">
-                Preset Cepat (1-Klik)
-              </span>
-              <span className="text-[11px] text-slate-400">
-                {selectedModules.length} dari {MODULE_NAMES.length} modul aktif
+        {/* Presets and modules */}
+        <div className="lg:col-span-7 space-y-6">
+          <div className="space-y-3">
+            <div className="flex items-center justify-between h-6">
+              <span className="field-label">Preset</span>
+              <span className="font-mono text-xs text-fg-3 tabular-nums">
+                {selectedModules.length}/{MODULE_NAMES.length} modul
               </span>
             </div>
 
-            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2" role="radiogroup" aria-label="Preset">
               {SCAN_PRESETS.map((preset) => {
                 const isSelected = activePreset === preset.id
                 return (
                   <button
                     key={preset.id}
                     type="button"
+                    role="radio"
+                    aria-checked={isSelected}
                     onClick={() => handleApplyPreset(preset)}
-                    className={`p-2.5 rounded-lg text-left transition-all border ${
+                    className={`focus-ring rounded-lg border px-3 py-2 text-left transition-colors duration-150 ease-out ${
                       isSelected
-                        ? 'bg-blue-600/20 text-blue-200 border-blue-500/80 shadow-sm'
-                        : 'bg-slate-800/60 text-slate-300 border-slate-700/60 hover:bg-slate-800 hover:border-slate-600'
+                        ? 'bg-ink-800 border-accent/60 text-fg'
+                        : 'bg-ink-950 border-white/[0.08] text-fg-2 hover:bg-ink-800 hover:text-fg'
                     }`}
                   >
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-bold block">{preset.name}</span>
-                      {isSelected && <Check size={12} className="text-blue-400" />}
-                    </div>
-                    <span className="text-[10px] text-slate-400 block mt-0.5">{preset.badge}</span>
+                    <span className="block text-[13px] font-medium">{preset.name}</span>
+                    <span className="block text-xs text-fg-3 mt-0.5">{preset.badge}</span>
                   </button>
                 )
               })}
             </div>
           </div>
 
-          {/* Categorized Modules */}
-          <div className="space-y-2.5 pt-1">
-            <span className="text-xs font-semibold text-slate-200 uppercase tracking-wider block">
-              Kategori Modul Pemeriksaan
-            </span>
+          <div className="space-y-3">
+            <span className="field-label block">Modul</span>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               {MODULE_CATEGORIES.map((cat) => {
-                const categorySelectedCount = cat.modules.filter((m) =>
-                  selectedModules.includes(m)
-                ).length
+                const categorySelectedCount = cat.modules.filter((m) => selectedModules.includes(m)).length
                 const isAllSelected = categorySelectedCount === cat.modules.length
                 const isNoneSelected = categorySelectedCount === 0
-
-                const CategoryIcon =
-                  cat.id === 'ssl-tls'
-                    ? Shield
-                    : cat.id === 'web-headers'
-                    ? Globe
-                    : cat.id === 'cookies'
-                    ? Cookie
-                    : Server
+                const CategoryIcon = CATEGORY_ICON[cat.id] ?? Server
 
                 return (
-                  <div
-                    key={cat.id}
-                    className="p-3 rounded-lg border border-slate-800/90 bg-slate-900/50 space-y-2"
-                  >
-                    {/* Category Header */}
-                    <div className="flex items-center justify-between pb-1.5 border-b border-slate-800/60">
+                  <div key={cat.id} className="rounded-lg border border-white/[0.08] bg-ink-950">
+                    <div className="flex items-center justify-between px-3 h-9 border-b border-white/[0.06]">
                       <label className="flex items-center gap-2 cursor-pointer select-none">
                         <input
                           type="checkbox"
@@ -467,35 +418,31 @@ export function ScanForm({
                             if (el) el.indeterminate = !isAllSelected && !isNoneSelected
                           }}
                           onChange={() => handleCategoryToggle(cat.modules)}
-                          className="h-3.5 w-3.5 rounded accent-blue-600 cursor-pointer"
+                          className="checkbox"
                         />
-                        <CategoryIcon size={14} className="text-blue-400 shrink-0" />
-                        <span className="text-xs font-bold text-slate-200">{cat.title}</span>
+                        <CategoryIcon size={14} className="text-fg-3 shrink-0" aria-hidden="true" />
+                        <span className="text-[13px] font-medium text-fg">{cat.title}</span>
                       </label>
-                      <span className="text-[10px] font-mono text-slate-400">
+                      <span className="font-mono text-xs text-fg-3 tabular-nums">
                         {categorySelectedCount}/{cat.modules.length}
                       </span>
                     </div>
 
-                    {/* Modules Checklist */}
-                    <div className="space-y-1 pt-0.5">
-                      {cat.modules.map((moduleName) => {
-                        const isChecked = selectedModules.includes(moduleName)
-                        return (
-                          <label
-                            key={moduleName}
-                            className="flex items-center gap-2 py-0.5 text-[11px] text-slate-300 hover:text-slate-100 cursor-pointer select-none"
-                          >
-                            <input
-                              type="checkbox"
-                              checked={isChecked}
-                              onChange={() => handleModuleToggle(moduleName)}
-                              className="h-3 w-3 rounded accent-blue-600 cursor-pointer"
-                            />
-                            <span className="truncate">{moduleName}</span>
-                          </label>
-                        )
-                      })}
+                    <div className="px-3 py-2">
+                      {cat.modules.map((moduleName) => (
+                        <label
+                          key={moduleName}
+                          className="flex items-center gap-2 h-7 text-xs text-fg-2 hover:text-fg cursor-pointer select-none transition-colors duration-150 ease-out"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={selectedModules.includes(moduleName)}
+                            onChange={() => handleModuleToggle(moduleName)}
+                            className="checkbox"
+                          />
+                          <span className="truncate">{moduleName}</span>
+                        </label>
+                      ))}
                     </div>
                   </div>
                 )
@@ -505,29 +452,26 @@ export function ScanForm({
         </div>
       </div>
 
-      {/* Bottom Submit Action */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pt-3 border-t border-slate-800">
-        <p className="text-xs text-slate-400">
-          Uji keamanan akan dijalankan secara paralel terhadap target yang dimasukkan.
-        </p>
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 px-6 py-4 border-t border-white/[0.08]">
+        <p className="text-xs text-fg-3">Setiap modul dijalankan paralel terhadap semua target</p>
 
         <button
           type="submit"
           disabled={isLoading || isScanning || validTargets.length === 0 || selectedModules.length === 0}
-          className="btn-primary px-6 py-2.5 text-sm inline-flex items-center justify-center gap-2 shadow-lg shadow-blue-900/20 disabled:opacity-50 disabled:cursor-not-allowed font-semibold"
+          className="btn-primary h-10 px-5"
         >
           {isLoading || isScanning ? (
             <>
-              <Loader2 size={16} className="animate-spin text-white" />
-              <span>{isLoading ? 'Menyiapkan Scan...' : 'Scan Sedang Berjalan...'}</span>
+              <Loader2 size={16} className="animate-spin" aria-hidden="true" />
+              <span>{isLoading ? 'Menyiapkan scan' : 'Scan berjalan'}</span>
             </>
           ) : (
-            <>
-              <Play size={16} className="fill-white" />
-              <span>
-                Mulai Uji Keamanan ({validTargets.length} Target • {selectedModules.length} Modul)
+            <span>
+              Mulai uji keamanan
+              <span className="ml-2 font-mono text-xs text-white/70 tabular-nums">
+                {validTargets.length} target · {selectedModules.length} modul
               </span>
-            </>
+            </span>
           )}
         </button>
       </div>

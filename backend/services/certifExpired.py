@@ -63,10 +63,17 @@ def cek_ssl_expiry(domain, port=443, warning_days=30):
                     result["vuln_name"] = None # No vulnerability
                     
     # --- CERTIFICATE ERROR HANDLING ---
-    except ssl.CertificateError as e:
+    except ssl.SSLCertVerificationError as e:
+        # ssl.CertificateError is an alias of this class, so branch on the code.
         result["Status"] = "WARNING"
-        result["Detail"] = "Hostname Mismatch"
-        result["vuln_name"] = "SSL Certificate Name Hostname Mismatch" # [MATCH ACUNETIX]
+        if e.verify_code in (62, 64):  # hostname / IP address mismatch
+            result["Detail"] = "Hostname Mismatch"
+            result["vuln_name"] = "SSL Certificate Name Hostname Mismatch" # [MATCH ACUNETIX]
+        else:
+            if e.verify_code == 10:
+                result["Status"] = "EXPIRED"
+            result["Detail"] = f"Certificate verification failed: {e.verify_message}"
+            result["vuln_name"] = "Invalid SSL Certificate" # [MATCH ACUNETIX]
     except ssl.SSLError as e:
         result["Status"] = "WARNING"
         result["Detail"] = "Self-Signed / Handshake Failed"

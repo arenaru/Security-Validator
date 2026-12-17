@@ -36,21 +36,15 @@ def check_ssl_hostname_mismatch(domain, port=443):
                 result["Detail"] = "Hostname matches certificate"
                 result["vuln_name"] = None
 
-    except ssl.CertificateError:
-        result["Status"] = "WARNING"
-        result["Detail"] = "Hostname Mismatch"
-        result["vuln_name"] = VULN_NAME_HOSTNAME_MISMATCH
-
     except ssl.SSLCertVerificationError as e:
-        # Different Python/OpenSSL versions may format mismatch text differently.
-        err = str(e).lower()
-        if "hostname" in err and ("mismatch" in err or "match" in err):
-            result["Status"] = "WARNING"
+        # ssl.CertificateError is an alias of this class, so branch on the code.
+        result["Status"] = "WARNING"
+        if e.verify_code in (62, 64):  # hostname / IP address mismatch
             result["Detail"] = "Hostname Mismatch"
             result["vuln_name"] = VULN_NAME_HOSTNAME_MISMATCH
         else:
-            result["Status"] = "WARNING"
-            result["Detail"] = f"Certificate verification failed: {str(e)}"
+            # Verification stopped earlier, so the name was never confirmed either way.
+            result["Detail"] = f"Hostname not verified: {e.verify_message}"
             result["vuln_name"] = None
 
     except ssl.SSLError as e:

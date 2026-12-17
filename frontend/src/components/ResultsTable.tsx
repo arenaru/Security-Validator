@@ -4,13 +4,14 @@ import {
   Check,
   ChevronDown,
   ChevronUp,
+  ChevronsUpDown,
   Copy,
-  Layers,
   Search,
   X,
 } from 'lucide-react'
 import type { ReactNode } from 'react'
 import type { ModuleResult } from '../types'
+import { STATUS_DOT_CLASS, StatusDot, sentenceCase } from './StatusDot'
 
 interface ResultsTableProps {
   results: Record<string, ModuleResult[]>
@@ -86,8 +87,10 @@ function compareSortValues(a: string | number, b: string | number, direction: So
   const normalizedA = typeof a === 'string' ? a.trim() : a
   const normalizedB = typeof b === 'string' ? b.trim() : b
 
-  const emptyA = normalizedA === '' || normalizedA === '-' || normalizedA === null || normalizedA === undefined
-  const emptyB = normalizedB === '' || normalizedB === '-' || normalizedB === null || normalizedB === undefined
+  // NaN is what Number() makes of "-" and "N/A" in numeric columns
+  const isEmpty = (v: string | number) => v === '' || v === '-' || Number.isNaN(v)
+  const emptyA = isEmpty(normalizedA)
+  const emptyB = isEmpty(normalizedB)
 
   if (emptyA && emptyB) return 0
   if (emptyA) return 1
@@ -111,41 +114,33 @@ function renderTargetLink(urlStr: string) {
       href={href}
       target="_blank"
       rel="noopener noreferrer"
-      className="group inline-flex items-center gap-1 text-slate-100 hover:text-blue-400 font-medium break-all transition-colors"
+      className="group inline-flex items-center gap-1 rounded text-fg hover:text-accent break-all transition-colors duration-150 ease-out focus-ring"
     >
       <span>{urlStr}</span>
-      <ArrowUpRight size={13} className="text-slate-500 group-hover:text-blue-400 shrink-0" />
+      <ArrowUpRight size={14} className="text-fg-3 group-hover:text-accent shrink-0" aria-hidden="true" />
     </a>
   )
 }
 
 /**
- * Renders an HTTP code as a coloured badge: emerald for 2xx/3xx, amber for
- * 4xx/5xx, neutral slate when there is no code at all.
+ * Renders an HTTP code as mono text: neutral for 2xx/3xx, amber for 4xx/5xx,
+ * muted when there is no code at all.
  *
- * The colour is a readability aid for scanning a long list, not a severity
+ * The tint is a readability aid for scanning a long list, not a severity
  * verdict — this module is reconnaissance and emits no status/severity field.
  *
  * N/A is deliberately its own bucket: the original rule tested only
- * startsWith('4') || startsWith('5'), so "N/A" fell through to emerald and an
- * unreachable host rendered green, i.e. looked like a success.
+ * startsWith('4') || startsWith('5'), so "N/A" fell through to the success
+ * color and an unreachable host looked like a success.
  */
 function renderCodeBadge(code: string) {
   if (code === '-' || code === 'N/A') {
-    return (
-      <span className="font-mono font-bold px-2 py-0.5 rounded text-xs bg-slate-800 text-slate-400 border border-slate-700">
-        N/A
-      </span>
-    )
+    return <span className="font-mono text-fg-3">N/A</span>
   }
 
   const isClientOrServerError = code.startsWith('4') || code.startsWith('5')
-  const colorCls = isClientOrServerError
-    ? 'bg-amber-950/60 text-amber-300 border-amber-800'
-    : 'bg-emerald-950/40 text-emerald-300 border-emerald-800'
-
   return (
-    <span className={`font-mono font-bold px-2 py-0.5 rounded text-xs border ${colorCls}`}>
+    <span className={`font-mono tabular-nums ${isClientOrServerError ? 'text-sev-warning' : 'text-fg'}`}>
       {code}
     </span>
   )
@@ -153,30 +148,24 @@ function renderCodeBadge(code: string) {
 
 function renderMissingHeaders(val: unknown) {
   const text = normalizeCell(val)
-  if (text === '-') return <span className="text-slate-500">-</span>
+  if (text === '-') return <span className="text-fg-3">-</span>
   const headers = text.split(',').map((h) => h.trim()).filter(Boolean)
   return (
-    <div className="flex flex-wrap gap-1">
-      {headers.map((h) => (
-        <span
-          key={h}
-          className="px-1.5 py-0.5 rounded font-mono text-[11px] bg-red-950/60 border border-red-800/80 text-red-300"
-        >
-          {h}
-        </span>
-      ))}
+    <div className="space-y-1">
+      <span className="text-sev-insecure tabular-nums">{headers.length} hilang</span>
+      <p className="font-mono text-xs text-fg-2 leading-5 break-words">{headers.join(' · ')}</p>
     </div>
   )
 }
 
-function getColumnsForModule(moduleName: string, statusColors: Record<string, string>): ColumnDef[] {
+function getColumnsForModule(moduleName: string): ColumnDef[] {
   const indexCol: ColumnDef = {
     key: 'index',
     header: '#',
-    className: 'w-12 text-slate-500 text-center',
+    className: 'w-12 text-center',
     sortable: true,
     sortValue: (_, index) => index + 1,
-    render: (_, index) => <span className="text-slate-500 text-xs font-mono">{index + 1}</span>,
+    render: (_, index) => <span className="text-fg-3 text-xs font-mono tabular-nums">{index + 1}</span>,
   }
 
   const statusCol: ColumnDef = {
@@ -184,16 +173,13 @@ function getColumnsForModule(moduleName: string, statusColors: Record<string, st
     header: 'Status',
     className: 'min-w-[120px]',
     sortable: true,
-    sortValue: (item) => STATUS_PRIORITY[getStatusLabel(item).toUpperCase()] ?? 0,
-    render: (item) => {
-      const label = getStatusLabel(item)
-      const colorCls = statusColors[item.status] || 'text-slate-300 bg-slate-800'
-      return (
-        <span className={`px-2 py-0.5 rounded text-xs font-semibold uppercase tracking-wider whitespace-nowrap border ${colorCls}`}>
-          {label}
-        </span>
-      )
-    },
+    sortValue: (item) => STATUS_PRIORITY[item.status.toUpperCase()] ?? 0,
+    render: (item) => (
+      <span className="inline-flex items-center gap-2 whitespace-nowrap text-fg">
+        <StatusDot status={item.status} />
+        {sentenceCase(getStatusLabel(item))}
+      </span>
+    ),
   }
 
   if (moduleName === 'SSL Certificate Check') {
@@ -212,14 +198,14 @@ function getColumnsForModule(moduleName: string, statusColors: Record<string, st
           const num = Number(sisa)
           const isDanger = !isNaN(num) && num <= 14
           return (
-            <span className={isDanger ? 'font-mono text-red-400 font-semibold' : 'font-mono text-slate-200'}>
+            <span className={`font-mono tabular-nums ${isDanger ? 'text-sev-insecure' : 'text-fg'}`}>
               {sisa !== '-' ? `${sisa} hari` : '-'}
             </span>
           )
         },
       },
       { key: 'expired_date', header: 'Expired Date', className: 'min-w-[160px] font-mono text-xs', sortable: true, sortValue: (item) => normalizeCell(getRaw(item, 'Expired Date')), render: (item) => <span>{normalizeCell(getRaw(item, 'Expired Date'))}</span> },
-      { key: 'detail', header: 'Detail', className: 'min-w-[220px]', sortable: true, sortValue: (item) => getDetail(item), render: (item) => <span className="text-slate-300 break-words">{getDetail(item)}</span> },
+      { key: 'detail', header: 'Detail', className: 'min-w-[220px]', sortable: true, sortValue: (item) => getDetail(item), render: (item) => <span className="text-fg-2 break-words">{getDetail(item)}</span> },
     ]
   }
 
@@ -228,7 +214,7 @@ function getColumnsForModule(moduleName: string, statusColors: Record<string, st
       indexCol,
       { key: 'target', header: 'Target Domain', className: 'min-w-[280px]', sortable: true, sortValue: (item) => getUrl(item), render: (item) => renderTargetLink(getUrl(item)) },
       statusCol,
-      { key: 'detail', header: 'Detail', className: 'min-w-[260px]', sortable: true, sortValue: (item) => getDetail(item), render: (item) => <span className="text-slate-300 break-words">{getDetail(item)}</span> },
+      { key: 'detail', header: 'Detail', className: 'min-w-[260px]', sortable: true, sortValue: (item) => getDetail(item), render: (item) => <span className="text-fg-2 break-words">{getDetail(item)}</span> },
     ]
   }
 
@@ -237,7 +223,7 @@ function getColumnsForModule(moduleName: string, statusColors: Record<string, st
       indexCol,
       { key: 'url', header: 'URL', className: 'min-w-[300px]', sortable: true, sortValue: (item) => getUrl(item), render: (item) => renderTargetLink(getUrl(item)) },
       statusCol,
-      { key: 'detail', header: 'Detail', className: 'min-w-[260px]', sortable: true, sortValue: (item) => getDetail(item), render: (item) => <span className="text-slate-300 break-words">{getDetail(item)}</span> },
+      { key: 'detail', header: 'Detail', className: 'min-w-[260px]', sortable: true, sortValue: (item) => getDetail(item), render: (item) => <span className="text-fg-2 break-words">{getDetail(item)}</span> },
     ]
   }
 
@@ -268,7 +254,7 @@ function getColumnsForModule(moduleName: string, statusColors: Record<string, st
             <span className="inline-flex items-center gap-1.5">
               {renderCodeBadge(final)}
               {final !== first && final !== '-' && (
-                <span className="text-[10px] text-slate-500 font-mono" title={`Redirected from ${first}`}>
+                <span className="text-[11px] text-fg-3 font-mono" title={`Redirected from ${first}`}>
                   via {first}
                 </span>
               )}
@@ -285,11 +271,11 @@ function getColumnsForModule(moduleName: string, statusColors: Record<string, st
         render: (item) => {
           const final = normalizeCell(getRaw(item, 'Final URL'))
           const url = getUrl(item)
-          if (final === '-' || final === url) return <span className="text-slate-500">-</span>
+          if (final === '-' || final === url) return <span className="text-fg-3">-</span>
           return renderTargetLink(final)
         },
       },
-      { key: 'message', header: 'Message', className: 'min-w-[200px]', sortable: true, sortValue: (item) => normalizeCell(getRaw(item, 'Message')), render: (item) => <span className="text-slate-300 break-words">{normalizeCell(getRaw(item, 'Message'))}</span> },
+      { key: 'message', header: 'Message', className: 'min-w-[200px]', sortable: true, sortValue: (item) => normalizeCell(getRaw(item, 'Message')), render: (item) => <span className="text-fg-2 break-words">{normalizeCell(getRaw(item, 'Message'))}</span> },
     ]
   }
 
@@ -298,7 +284,7 @@ function getColumnsForModule(moduleName: string, statusColors: Record<string, st
       indexCol,
       { key: 'url', header: 'URL', className: 'min-w-[300px]', sortable: true, sortValue: (item) => getUrl(item), render: (item) => renderTargetLink(getUrl(item)) },
       statusCol,
-      { key: 'details', header: 'Details', className: 'min-w-[280px]', sortable: true, sortValue: (item) => getDetail(item), render: (item) => <span className="text-slate-300 break-words">{getDetail(item)}</span> },
+      { key: 'details', header: 'Details', className: 'min-w-[280px]', sortable: true, sortValue: (item) => getDetail(item), render: (item) => <span className="text-fg-2 break-words">{getDetail(item)}</span> },
     ]
   }
 
@@ -316,7 +302,7 @@ function getColumnsForModule(moduleName: string, statusColors: Record<string, st
         sortable: true,
         sortValue: (item) => getScoreNumber(normalizeCell(getRaw(item, 'Score'))),
         render: (item) => (
-          <span className="font-mono text-xs px-2 py-0.5 rounded bg-slate-800 text-slate-200">
+          <span className="font-mono tabular-nums text-fg">
             {normalizeCell(getRaw(item, 'Score'))}
           </span>
         ),
@@ -329,7 +315,7 @@ function getColumnsForModule(moduleName: string, statusColors: Record<string, st
       indexCol,
       { key: 'url', header: 'URL', className: 'min-w-[300px]', sortable: true, sortValue: (item) => getUrl(item), render: (item) => renderTargetLink(getUrl(item)) },
       statusCol,
-      { key: 'message', header: 'Message', className: 'min-w-[280px]', sortable: true, sortValue: (item) => normalizeCell(getRaw(item, 'message', 'Message') ?? item.details), render: (item) => <span className="text-slate-300 break-words">{normalizeCell(getRaw(item, 'message', 'Message') ?? item.details)}</span> },
+      { key: 'message', header: 'Message', className: 'min-w-[280px]', sortable: true, sortValue: (item) => normalizeCell(getRaw(item, 'message', 'Message') ?? item.details), render: (item) => <span className="text-fg-2 break-words">{normalizeCell(getRaw(item, 'message', 'Message') ?? item.details)}</span> },
     ]
   }
 
@@ -338,7 +324,7 @@ function getColumnsForModule(moduleName: string, statusColors: Record<string, st
       indexCol,
       { key: 'target', header: 'Target Domain', className: 'min-w-[260px]', sortable: true, sortValue: (item) => getUrl(item), render: (item) => renderTargetLink(getUrl(item)) },
       statusCol,
-      { key: 'payload', header: 'Trigger / Payload', className: 'min-w-[220px]', sortable: true, sortValue: (item) => getPayload(item), render: (item) => <span className="text-amber-300 font-mono text-xs break-all">{getPayload(item)}</span> },
+      { key: 'payload', header: 'Trigger / Payload', className: 'min-w-[220px]', sortable: true, sortValue: (item) => getPayload(item), render: (item) => <span className="text-fg-2 font-mono text-xs break-all">{getPayload(item)}</span> },
       {
         key: 'bukti_error',
         header: 'Bukti Error',
@@ -346,7 +332,7 @@ function getColumnsForModule(moduleName: string, statusColors: Record<string, st
         sortable: true,
         sortValue: (item) => normalizeCell(getRaw(item, 'finding', 'Finding', 'Error', 'error') ?? item.details),
         render: (item) => (
-          <span className="text-slate-300 text-xs break-words">{normalizeCell(getRaw(item, 'finding', 'Finding', 'Error', 'error') ?? item.details)}</span>
+          <span className="text-fg-2 text-xs break-words">{normalizeCell(getRaw(item, 'finding', 'Finding', 'Error', 'error') ?? item.details)}</span>
         ),
       },
     ]
@@ -357,7 +343,7 @@ function getColumnsForModule(moduleName: string, statusColors: Record<string, st
       indexCol,
       { key: 'url', header: 'URL', className: 'min-w-[300px]', sortable: true, sortValue: (item) => getUrl(item), render: (item) => renderTargetLink(getUrl(item)) },
       statusCol,
-      { key: 'detail', header: 'Detail', className: 'min-w-[300px]', sortable: true, sortValue: (item) => getDetail(item), render: (item) => <span className="text-slate-300 break-words">{getDetail(item)}</span> },
+      { key: 'detail', header: 'Detail', className: 'min-w-[300px]', sortable: true, sortValue: (item) => getDetail(item), render: (item) => <span className="text-fg-2 break-words">{getDetail(item)}</span> },
     ]
   }
 
@@ -366,11 +352,11 @@ function getColumnsForModule(moduleName: string, statusColors: Record<string, st
       indexCol,
       { key: 'url', header: 'Target', className: 'min-w-[260px]', sortable: true, sortValue: (item) => getUrl(item), render: (item) => renderTargetLink(getUrl(item)) },
       statusCol,
-      { key: 'ip', header: 'IP Address', className: 'min-w-[150px] font-mono', sortable: true, sortValue: (item) => normalizeCell(getRaw(item, 'IP')), render: (item) => <span className="font-mono text-slate-200">{normalizeCell(getRaw(item, 'IP'))}</span> },
-      { key: 'country', header: 'Country', className: 'min-w-[180px]', sortable: true, sortValue: (item) => normalizeCell(getRaw(item, 'Country')), render: (item) => <span className="text-slate-100">{normalizeCell(getRaw(item, 'Country Code')) !== '-' ? `${normalizeCell(getRaw(item, 'Country Code'))} — ` : ''}{normalizeCell(getRaw(item, 'Country'))}</span> },
-      { key: 'city', header: 'City', className: 'min-w-[140px]', sortable: true, sortValue: (item) => normalizeCell(getRaw(item, 'City')), render: (item) => <span className="text-slate-200">{normalizeCell(getRaw(item, 'City'))}</span> },
-      { key: 'isp', header: 'ISP', className: 'min-w-[220px]', sortable: true, sortValue: (item) => normalizeCell(getRaw(item, 'ISP')), render: (item) => <span className="text-slate-300 break-words">{normalizeCell(getRaw(item, 'ISP'))}</span> },
-      { key: 'as', header: 'AS', className: 'min-w-[220px]', sortable: true, sortValue: (item) => normalizeCell(getRaw(item, 'AS')), render: (item) => <span className="text-slate-400 font-mono text-xs break-all">{normalizeCell(getRaw(item, 'AS'))}</span> },
+      { key: 'ip', header: 'IP Address', className: 'min-w-[150px] font-mono', sortable: true, sortValue: (item) => normalizeCell(getRaw(item, 'IP')), render: (item) => <span className="font-mono text-fg">{normalizeCell(getRaw(item, 'IP'))}</span> },
+      { key: 'country', header: 'Country', className: 'min-w-[180px]', sortable: true, sortValue: (item) => normalizeCell(getRaw(item, 'Country')), render: (item) => <span className="text-fg">{normalizeCell(getRaw(item, 'Country Code')) !== '-' ? `${normalizeCell(getRaw(item, 'Country Code'))} — ` : ''}{normalizeCell(getRaw(item, 'Country'))}</span> },
+      { key: 'city', header: 'City', className: 'min-w-[140px]', sortable: true, sortValue: (item) => normalizeCell(getRaw(item, 'City')), render: (item) => <span className="text-fg">{normalizeCell(getRaw(item, 'City'))}</span> },
+      { key: 'isp', header: 'ISP', className: 'min-w-[220px]', sortable: true, sortValue: (item) => normalizeCell(getRaw(item, 'ISP')), render: (item) => <span className="text-fg-2 break-words">{normalizeCell(getRaw(item, 'ISP'))}</span> },
+      { key: 'as', header: 'AS', className: 'min-w-[220px]', sortable: true, sortValue: (item) => normalizeCell(getRaw(item, 'AS')), render: (item) => <span className="text-fg-3 font-mono text-xs break-all">{normalizeCell(getRaw(item, 'AS'))}</span> },
     ]
   }
 
@@ -378,8 +364,26 @@ function getColumnsForModule(moduleName: string, statusColors: Record<string, st
     indexCol,
     { key: 'target', header: 'Target', className: 'min-w-[280px]', sortable: true, sortValue: (item) => getUrl(item), render: (item) => renderTargetLink(getUrl(item)) },
     statusCol,
-    { key: 'detail', header: 'Detail', className: 'min-w-[260px]', sortable: true, sortValue: (item) => getDetail(item), render: (item) => <span className="text-slate-300 break-words">{getDetail(item)}</span> },
+    { key: 'detail', header: 'Detail', className: 'min-w-[260px]', sortable: true, sortValue: (item) => getDetail(item), render: (item) => <span className="text-fg-2 break-words">{getDetail(item)}</span> },
   ]
+}
+
+/** Status groups for the findings strip, most severe first. */
+const SUMMARY_ORDER = ['insecure', 'warning', 'info', 'secure', 'error'] as const
+type SummaryKey = typeof SUMMARY_ORDER[number]
+const SUMMARY_KEYS: Record<SummaryKey, string[]> = {
+  insecure: ['insecure'],
+  warning: ['warning'],
+  info: ['info', 'disclosure'],
+  secure: ['secure', 'valid'],
+  error: ['error'],
+}
+const SUMMARY_LABEL: Record<SummaryKey, string> = {
+  insecure: 'Insecure',
+  warning: 'Warning',
+  info: 'Info',
+  secure: 'Secure',
+  error: 'Error',
 }
 
 export function ResultsTable({ results }: ResultsTableProps) {
@@ -390,23 +394,13 @@ export function ResultsTable({ results }: ResultsTableProps) {
   const [selectionAnchorByModule, setSelectionAnchorByModule] = useState<Record<string, number>>({})
   const [copied, setCopied] = useState(false)
 
-  const statusColors: Record<string, string> = {
-    secure: 'text-emerald-400 bg-emerald-950/40 border-emerald-800/60',
-    valid: 'text-emerald-400 bg-emerald-950/40 border-emerald-800/60',
-    warning: 'text-amber-400 bg-amber-950/40 border-amber-800/60',
-    insecure: 'text-red-400 bg-red-950/40 border-red-800/60',
-    error: 'text-slate-400 bg-slate-800/40 border-slate-700/60',
-    info: 'text-sky-400 bg-sky-950/40 border-sky-800/60',
-    disclosure: 'text-sky-400 bg-sky-950/40 border-sky-800/60',
-  }
-
   const moduleEntries = Object.entries(results)
   const activeModuleName = moduleEntries.some(([moduleName]) => moduleName === selectedModule)
     ? selectedModule!
     : moduleEntries[0]?.[0]
   const activeItems = moduleEntries.find(([moduleName]) => moduleName === activeModuleName)?.[1] ?? []
 
-  const activeColumns = getColumnsForModule(activeModuleName ?? '', statusColors)
+  const activeColumns = getColumnsForModule(activeModuleName ?? '')
   const activeSortState = sortByModule[activeModuleName ?? '']
   const selectedRows = selectedRowsByModule[activeModuleName ?? ''] ?? []
   const selectedRowSet = new Set(selectedRows)
@@ -414,8 +408,7 @@ export function ResultsTable({ results }: ResultsTableProps) {
   const getModuleSummary = (items: ModuleResult[]) => {
     return items.reduce(
       (summary, item) => {
-        const status = getStatusLabel(item).toLowerCase()
-        summary[status] = (summary[status] ?? 0) + 1
+        summary[item.status] = (summary[item.status] ?? 0) + 1
         return summary
       },
       {} as Record<string, number>
@@ -424,9 +417,10 @@ export function ResultsTable({ results }: ResultsTableProps) {
 
   // Filter items by quick search inside module
   const filteredItems = useMemo(() => {
-    if (!moduleSearch.trim()) return activeItems
+    const rows = activeItems.map((item, originalIndex) => ({ item, originalIndex }))
+    if (!moduleSearch.trim()) return rows
     const q = moduleSearch.toLowerCase()
-    return activeItems.filter((item) => {
+    return rows.filter(({ item }) => {
       const url = getUrl(item).toLowerCase()
       const detail = getDetail(item).toLowerCase()
       return url.includes(q) || detail.includes(q)
@@ -434,7 +428,7 @@ export function ResultsTable({ results }: ResultsTableProps) {
   }, [activeItems, moduleSearch])
 
   const sortedRows = useMemo(() => {
-    const rows = filteredItems.map((item, originalIndex) => ({ item, originalIndex }))
+    const rows = filteredItems
     if (!activeSortState) return rows
 
     const column = activeColumns.find((item) => item.key === activeSortState.key)
@@ -447,7 +441,7 @@ export function ResultsTable({ results }: ResultsTableProps) {
     })
   }, [filteredItems, activeSortState, activeColumns])
 
-  const allRowsSelected = activeItems.length > 0 && selectedRows.length === activeItems.length
+  const allRowsSelected = sortedRows.length > 0 && sortedRows.every((row) => selectedRowSet.has(row.originalIndex))
 
   const toggleSort = (column: ColumnDef) => {
     if (!column.sortable || !activeModuleName) return
@@ -470,8 +464,10 @@ export function ResultsTable({ results }: ResultsTableProps) {
       const current = previous[activeModuleName] ?? []
       const anchor = selectionAnchorByModule[activeModuleName]
 
-      if (selectRange && anchor !== undefined) {
-        const anchorSortedIndex = sortedRows.findIndex((row) => row.originalIndex === anchor)
+      const anchorSortedIndex = sortedRows.findIndex((row) => row.originalIndex === anchor)
+
+      // A filtered-out anchor has no position, so fall back to a single toggle
+      if (selectRange && anchorSortedIndex !== -1) {
         const firstIndex = Math.min(anchorSortedIndex, sortedIndex)
         const lastIndex = Math.max(anchorSortedIndex, sortedIndex)
         const range = sortedRows.slice(firstIndex, lastIndex + 1).map((row) => row.originalIndex)
@@ -493,11 +489,15 @@ export function ResultsTable({ results }: ResultsTableProps) {
   const toggleAllRows = () => {
     if (!activeModuleName) return
 
-    setSelectedRowsByModule((previous) => ({
-      ...previous,
-      [activeModuleName]: allRowsSelected ? [] : activeItems.map((_, index) => index),
-    }))
-    setSelectionAnchorByModule((previous) => ({ ...previous, [activeModuleName]: 0 }))
+    const visible = sortedRows.map((row) => row.originalIndex)
+    setSelectedRowsByModule((previous) => {
+      const current = previous[activeModuleName] ?? []
+      const next = allRowsSelected
+        ? current.filter((index) => !visible.includes(index))
+        : [...new Set([...current, ...visible])]
+      return { ...previous, [activeModuleName]: next }
+    })
+    setSelectionAnchorByModule((previous) => ({ ...previous, [activeModuleName]: visible[0] ?? 0 }))
     setCopied(false)
   }
 
@@ -514,110 +514,97 @@ export function ResultsTable({ results }: ResultsTableProps) {
   }
 
   if (moduleEntries.length === 0) {
-    return (
-      <div className="card p-8 text-center text-slate-400">
-        Belum ada data modul yang selesai dipindai.
-      </div>
-    )
+    return <div className="card p-8 text-center text-[13px] text-fg-2">Belum ada modul yang selesai dipindai</div>
   }
+
+  const activeSummary = getModuleSummary(activeItems)
+  const strip = SUMMARY_ORDER.map((key) => ({
+    key,
+    count: SUMMARY_KEYS[key].reduce((sum, status) => sum + (activeSummary[status] ?? 0), 0),
+  })).filter((part) => part.count > 0)
 
   return (
     <div className="space-y-4">
-      {/* Top Module Selector Bar (Replaced the awkward secondary sidebar) */}
-      <div className="card p-3">
-        <div className="flex items-center gap-2 mb-2 text-xs font-semibold text-slate-400 uppercase tracking-wider px-1">
-          <Layers size={14} className="text-blue-400" />
-          <span>Pilih Modul Pemeriksaan ({moduleEntries.length})</span>
-        </div>
-
-        {/* Scrollable Pills on Desktop, Select dropdown on Mobile */}
-        <div className="sm:hidden mb-2">
-          <select
-            value={activeModuleName}
-            onChange={(e) => {
-              setSelectedModule(e.target.value)
-              setModuleSearch('')
-            }}
-            className="input-field text-xs py-2 w-full"
-          >
-            {moduleEntries.map(([name, items]) => (
-              <option key={name} value={name}>
-                {name} ({items.length} data)
-              </option>
-            ))}
-          </select>
-        </div>
-
-        <div className="hidden sm:flex items-center gap-2 overflow-x-auto pb-1 scrollbar-thin">
-          {moduleEntries.map(([name, items]) => {
-            const summary = getModuleSummary(items)
-            const isActive = name === activeModuleName
-            const hasInsecure = (summary.insecure ?? 0) > 0
-            const hasWarning = (summary.warning ?? 0) > 0
-
-            return (
-              <button
-                key={name}
-                type="button"
-                onClick={() => {
-                  setSelectedModule(name)
-                  setModuleSearch('')
-                }}
-                className={`shrink-0 px-3 py-2 rounded-lg text-xs font-medium transition-all inline-flex items-center gap-2 border ${
-                  isActive
-                    ? 'bg-blue-600/20 text-blue-200 border-blue-500/80 shadow-sm'
-                    : 'bg-slate-800/60 text-slate-300 border-slate-700/60 hover:bg-slate-800 hover:text-slate-100'
-                }`}
-              >
-                <span>{name}</span>
-                <span className="font-mono text-[11px] px-1.5 py-0.2 rounded bg-slate-900/60 text-slate-400">
-                  {items.length}
-                </span>
-
-                {/* Micro indicators */}
-                {hasInsecure && (
-                  <span className="h-2 w-2 rounded-full bg-red-500" title="Ada temuan Insecure" />
-                )}
-                {!hasInsecure && hasWarning && (
-                  <span className="h-2 w-2 rounded-full bg-amber-500" title="Ada temuan Warning" />
-                )}
-              </button>
-            )
-          })}
-        </div>
+      {/* Module selector: dropdown on mobile, tabs on desktop */}
+      <div className="sm:hidden">
+        <label className="sr-only" htmlFor="module-select">Modul</label>
+        <select
+          id="module-select"
+          value={activeModuleName}
+          onChange={(e) => {
+            setSelectedModule(e.target.value)
+            setModuleSearch('')
+          }}
+          className="input-field"
+        >
+          {moduleEntries.map(([name, items]) => (
+            <option key={name} value={name}>
+              {name} ({items.length})
+            </option>
+          ))}
+        </select>
       </div>
 
-      {/* Active Module Table Section (Full Width) */}
+      <div className="hidden sm:flex items-center gap-1 overflow-x-auto pb-1" role="tablist" aria-label="Modul">
+        {moduleEntries.map(([name, items]) => {
+          const summary = getModuleSummary(items)
+          const isActive = name === activeModuleName
+          const hasInsecure = (summary.insecure ?? 0) > 0
+          const hasWarning = (summary.warning ?? 0) > 0
+
+          return (
+            <button
+              key={name}
+              type="button"
+              role="tab"
+              aria-selected={isActive}
+              onClick={() => {
+                setSelectedModule(name)
+                setModuleSearch('')
+              }}
+              className={`focus-ring shrink-0 h-8 px-3 rounded-lg border text-[13px] inline-flex items-center gap-2 transition-colors duration-150 ease-out ${
+                isActive
+                  ? 'bg-ink-800 border-white/[0.08] text-fg shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]'
+                  : 'border-transparent text-fg-2 hover:bg-ink-850 hover:text-fg'
+              }`}
+            >
+              {hasInsecure && <StatusDot status="insecure" title="Ada temuan insecure" />}
+              {!hasInsecure && hasWarning && <StatusDot status="warning" title="Ada temuan warning" />}
+              <span>{name}</span>
+              <span className="font-mono text-xs text-fg-3 tabular-nums">{items.length}</span>
+            </button>
+          )
+        })}
+      </div>
+
       {activeModuleName && (
         <section className="card overflow-hidden">
-          {/* Header Bar */}
-          <div className="border-b border-slate-800 px-5 py-4">
-            <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-              <div>
-                <h3 className="font-bold text-base text-slate-100 flex items-center gap-2">
-                  <span>{activeModuleName}</span>
-                  <span className="text-xs font-normal text-slate-400">({activeItems.length} hasil)</span>
-                </h3>
-              </div>
+          <div className="border-b border-white/[0.08] px-5 py-4 space-y-3">
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+              <h3 className="flex items-baseline gap-3 text-base font-medium text-fg">
+                {activeModuleName}
+                <span className="font-mono text-xs font-normal text-fg-3 tabular-nums">{activeItems.length} hasil</span>
+              </h3>
 
-              {/* Search & Actions */}
-              <div className="flex items-center gap-3 flex-wrap">
+              <div className="flex items-center gap-2 flex-wrap">
                 <div className="relative">
-                  <Search size={14} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                  <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-fg-3" aria-hidden="true" />
                   <input
                     type="text"
                     value={moduleSearch}
                     onChange={(e) => setModuleSearch(e.target.value)}
-                    placeholder="Filter tabel ini..."
-                    className="input-field pl-8 pr-7 py-1.5 text-xs w-48"
+                    placeholder="Filter"
+                    aria-label="Filter tabel"
+                    className="input-field h-8 py-0 pl-8 pr-8 w-52"
                   />
                   {moduleSearch && (
                     <button
                       type="button"
                       onClick={() => setModuleSearch('')}
-                      className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-200"
+                      aria-label="Hapus filter"
+                      className="focus-ring absolute right-2 top-1/2 -translate-y-1/2 rounded text-fg-3 hover:text-fg"
                     >
-                      <X size={12} />
+                      <X size={14} />
                     </button>
                   )}
                 </div>
@@ -626,68 +613,105 @@ export function ResultsTable({ results }: ResultsTableProps) {
                   type="button"
                   onClick={copySelectedUrls}
                   disabled={selectedRows.length === 0}
-                  className="btn-secondary px-3 py-1.5 text-xs inline-flex items-center gap-1.5 disabled:cursor-not-allowed disabled:opacity-40"
+                  className="btn-secondary"
                   title="Salin URL yang dicentang"
                 >
-                  {copied ? <Check size={14} className="text-emerald-400" /> : <Copy size={14} />}
-                  <span>{copied ? 'Tersalin' : `Salin Target (${selectedRows.length})`}</span>
+                  {copied ? (
+                    <Check size={16} className="text-sev-secure" aria-hidden="true" />
+                  ) : (
+                    <Copy size={16} className="text-fg-2" aria-hidden="true" />
+                  )}
+                  <span>{copied ? 'Tersalin' : 'Salin target'}</span>
+                  {!copied && <span className="font-mono text-xs text-fg-3 tabular-nums">{selectedRows.length}</span>}
                 </button>
               </div>
             </div>
+
+            {/* Findings strip: share of each status in this module */}
+            {strip.length > 0 && activeItems.length > 0 && (
+              <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+                <div className="flex h-1.5 w-full sm:flex-1 overflow-hidden rounded-full bg-ink-800 gap-px" aria-hidden="true">
+                  {strip.map((part) => (
+                    <div
+                      key={part.key}
+                      className={STATUS_DOT_CLASS[part.key]}
+                      style={{ width: `${(part.count / activeItems.length) * 100}%` }}
+                    />
+                  ))}
+                </div>
+                <ul className="flex items-center gap-4 text-xs text-fg-2">
+                  {strip.map((part) => (
+                    <li key={part.key} className="inline-flex items-center gap-2">
+                      <StatusDot status={part.key} />
+                      {SUMMARY_LABEL[part.key]}
+                      <span className="font-mono text-fg tabular-nums">{part.count}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
           </div>
 
-          {/* Table Container */}
           <div className="overflow-x-auto">
-            <table className="w-full text-xs text-left">
-              <thead className="bg-slate-900/90 border-b border-slate-800 text-slate-300 font-semibold uppercase tracking-wider text-[11px]">
+            <table className="w-full text-[13px] text-left">
+              <thead className="bg-ink-950 border-b border-white/[0.08] text-xs text-fg-3">
                 <tr>
-                  <th className="w-10 px-3 py-3 text-center">
+                  <th className="w-10 px-4 py-2 text-center font-normal">
                     <input
                       type="checkbox"
                       checked={allRowsSelected}
                       onChange={toggleAllRows}
                       aria-label="Pilih semua baris"
-                      className="h-3.5 w-3.5 cursor-pointer accent-blue-600 rounded"
+                      className="checkbox"
                     />
                   </th>
-                  {activeColumns.map((column, index) => (
-                    <th key={`${activeModuleName}-head-${index}`} className={`px-3 py-3 ${column.className || ''}`}>
-                      {column.sortable ? (
-                        <button
-                          type="button"
-                          onClick={() => toggleSort(column)}
-                          className="inline-flex items-center gap-1 hover:text-slate-100 transition-colors"
-                        >
-                          <span>{column.header}</span>
-                          {activeSortState?.key === column.key ? (
-                            activeSortState.direction === 'asc' ? (
-                              <ChevronUp size={12} className="text-blue-400" />
+                  {activeColumns.map((column, index) => {
+                    const isSorted = activeSortState?.key === column.key
+                    return (
+                      <th
+                        key={`${activeModuleName}-head-${index}`}
+                        className={`px-4 py-2 font-normal ${(column.className || '').replace(/\bfont-mono\b/g, '')}`}
+                        aria-sort={isSorted ? (activeSortState.direction === 'asc' ? 'ascending' : 'descending') : undefined}
+                      >
+                        {column.sortable ? (
+                          <button
+                            type="button"
+                            onClick={() => toggleSort(column)}
+                            className={`focus-ring group inline-flex items-center gap-1 rounded transition-colors duration-150 ease-out hover:text-fg ${
+                              isSorted ? 'text-fg' : ''
+                            }`}
+                          >
+                            <span>{column.header}</span>
+                            {isSorted ? (
+                              activeSortState.direction === 'asc' ? (
+                                <ChevronUp size={14} aria-hidden="true" />
+                              ) : (
+                                <ChevronDown size={14} aria-hidden="true" />
+                              )
                             ) : (
-                              <ChevronDown size={12} className="text-blue-400" />
-                            )
-                          ) : (
-                            <ChevronDown size={12} className="text-slate-600" />
-                          )}
-                        </button>
-                      ) : (
-                        column.header
-                      )}
-                    </th>
-                  ))}
+                              <ChevronsUpDown size={14} className="opacity-0 group-hover:opacity-100 transition-opacity" aria-hidden="true" />
+                            )}
+                          </button>
+                        ) : (
+                          column.header
+                        )}
+                      </th>
+                    )
+                  })}
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-800/80">
+              <tbody className="divide-y divide-white/[0.06]">
                 {sortedRows.length > 0 ? (
                   sortedRows.map((row, index) => {
                     const isSelected = selectedRowSet.has(row.originalIndex)
                     return (
                       <tr
                         key={row.originalIndex}
-                        className={`transition-colors align-top ${
-                          isSelected ? 'bg-blue-950/20' : 'hover:bg-slate-800/30'
+                        className={`align-top transition-colors duration-150 ease-out ${
+                          isSelected ? 'bg-accent/[0.08]' : 'hover:bg-white/[0.02]'
                         }`}
                       >
-                        <td className="px-3 py-3 text-center">
+                        <td className="px-4 py-3 text-center">
                           <input
                             type="checkbox"
                             checked={isSelected}
@@ -699,13 +723,13 @@ export function ResultsTable({ results }: ResultsTableProps) {
                               )
                             }
                             aria-label={`Select ${getUrl(row.item)}`}
-                            className="h-3.5 w-3.5 cursor-pointer accent-blue-600 rounded"
+                            className="checkbox"
                           />
                         </td>
                         {activeColumns.map((column, columnIndex) => (
                           <td
                             key={`${activeModuleName}-row-${index}-col-${columnIndex}`}
-                            className={`px-3 py-3 ${column.className || ''}`}
+                            className={`px-4 py-3 ${column.className || ''}`}
                           >
                             {column.render(row.item, row.originalIndex)}
                           </td>
@@ -715,10 +739,8 @@ export function ResultsTable({ results }: ResultsTableProps) {
                   })
                 ) : (
                   <tr>
-                    <td colSpan={activeColumns.length + 1} className="p-8 text-center text-slate-400">
-                      {moduleSearch
-                        ? 'Tidak ada baris yang cocok dengan kata kunci pencarian.'
-                        : 'Tidak ada data untuk modul ini.'}
+                    <td colSpan={activeColumns.length + 1} className="p-8 text-center text-fg-3">
+                      {moduleSearch ? 'Tidak ada baris yang cocok dengan filter' : 'Tidak ada data untuk modul ini'}
                     </td>
                   </tr>
                 )}

@@ -1,6 +1,5 @@
 import pytest
 
-from backend.models.scan_models import ScanOptions
 from backend.schemas.scan_schemas import ScanCreateRequest
 from backend.services import scan_service as scan_service_module
 from backend.services.scan_service import InMemoryScanStore, ScanService
@@ -21,6 +20,7 @@ def fake_getaddrinfo(ips):
 
 
 def test_create_job_rejects_private_target(monkeypatch):
+    monkeypatch.delenv("SECVAL_ALLOW_PRIVATE_TARGETS", raising=False)
     monkeypatch.setattr(target_resolver.socket, "getaddrinfo", fake_getaddrinfo(["127.0.0.1"]))
 
     service = build_service()
@@ -44,6 +44,7 @@ def test_create_job_rejects_unresolvable_target(monkeypatch):
 
 
 def test_create_job_allows_private_when_opted_in(monkeypatch):
+    monkeypatch.setenv("SECVAL_ALLOW_PRIVATE_TARGETS", "true")
     monkeypatch.setattr(target_resolver.socket, "getaddrinfo", fake_getaddrinfo(["10.1.2.3"]))
     monkeypatch.setattr(scan_service_module, "resolve_targets", lambda targets, **kwargs: list(targets))
 
@@ -51,15 +52,13 @@ def test_create_job_allows_private_when_opted_in(monkeypatch):
     request = ScanCreateRequest(
         targets=["internal.example.com"],
         modules=["SSL Certificate Check"],
-        options=ScanOptions(allow_private_targets=True),
     )
 
     job = service.create_job(request)
     assert job.targets == ["internal.example.com"]
-    assert job.options.allow_private_targets is True
 
 
-def test_create_job_lists_every_unsafe_target(monkeypatch):
+def test_create_job_skips_unsafe_target_and_keeps_safe_one(monkeypatch):
     def _getaddrinfo(host, port):
         if host == "bad.example.com":
             return [(target_resolver.socket.AF_INET, 2, 6, "", ("169.254.169.254", 0))]
@@ -73,8 +72,11 @@ def test_create_job_lists_every_unsafe_target(monkeypatch):
         modules=["SSL Certificate Check"],
     )
 
-    with pytest.raises(ValueError, match="169.254.169.254"):
-        service.create_job(request)
+    job = service.create_job(request)
+
+    assert job.targets == ["good.example.com"]
+    assert [s.target for s in job.skipped_targets] == ["bad.example.com"]
+    assert "169.254.169.254" in job.skipped_targets[0].reason
 
 
 def test_run_scan_passes_resolved_targets_to_modules(monkeypatch):

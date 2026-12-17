@@ -2,11 +2,12 @@ from __future__ import annotations
 
 import concurrent.futures
 import ipaddress
+import os
 import re
 import socket
 import time
 from dataclasses import dataclass, field
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 import requests
 import urllib3
@@ -94,6 +95,11 @@ def resolve_target_ips(host: str) -> list[str]:
     return ips
 
 
+def private_targets_allowed() -> bool:
+    """Server-side opt-in for scanning internal networks; never set by a request."""
+    return os.getenv("SECVAL_ALLOW_PRIVATE_TARGETS", "").strip().lower() in {"1", "true", "yes"}
+
+
 def validate_target_safety(target: str, allow_private: bool = False) -> None:
     """
     Validate a scan target: hostname format, DNS resolution, and (unless
@@ -112,6 +118,24 @@ def validate_target_safety(target: str, allow_private: bool = False) -> None:
         raise UnsafeTargetError(
             f"target '{target}' resolves to a blocked network range: {', '.join(blocked)}"
         )
+
+
+class UnsafeRedirectError(requests.exceptions.RequestException, ValueError):
+    """A redirect pointed at a target that fails the safety check."""
+
+
+def _guard_redirect(response: requests.Response, **_: object) -> None:
+    if not response.is_redirect:
+        return
+    destination = urljoin(response.url, response.headers["location"])
+    try:
+        validate_target_safety(destination, allow_private=private_targets_allowed())
+    except UnsafeTargetError as exc:
+        raise UnsafeRedirectError(f"blocked redirect: {exc}") from exc
+
+
+# Pass as `hooks=` on every request that follows redirects.
+REDIRECT_GUARD = {"response": _guard_redirect}
 
 
 def extract_nmap_host(target: str) -> str:
@@ -315,6 +339,7 @@ def resolve_reachable_target(
                 allow_redirects=True,
                 stream=True,
                 headers=PROBE_HEADERS,
+                hooks=REDIRECT_GUARD,
             )
             response.close()
             return candidate

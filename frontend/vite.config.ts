@@ -17,6 +17,6 @@ export default defineConfig({
   test: {
     // happy-dom provides DOMParser for the XML/HTML report parsers
     environment: 'happy-dom',
-    include: ['src/**/*.test.ts'],
+    include: ['src/**/*.test.{ts,tsx}'],
   },
 })

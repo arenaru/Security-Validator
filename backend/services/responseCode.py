@@ -5,7 +5,7 @@ import time
 import requests
 import urllib3
 
-from backend.utils.target_resolver import build_target_candidates
+from backend.utils.target_resolver import build_target_candidates, REDIRECT_GUARD
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
@@ -157,7 +157,7 @@ def _get_with_retry(candidate, headers):
     for attempt in range(TIMEOUT_RETRIES + 1):
         try:
             return requests.get(
-                candidate,
+                candidate, hooks=REDIRECT_GUARD,
                 headers=headers,
                 timeout=TIMEOUT,
                 verify=False,

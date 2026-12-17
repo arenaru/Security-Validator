@@ -3,7 +3,7 @@ import urllib3
 import re
 import concurrent.futures
 
-from backend.utils.target_resolver import build_target_candidates
+from backend.utils.target_resolver import build_target_candidates, REDIRECT_GUARD
 
 # Matikan warning sertifikat SSL
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
@@ -35,7 +35,7 @@ def check_php_version(target):
         try:
             # Request HEAD (Hemat bandwidth)
             # allow_redirects=True agar kita bisa melacak chain redirect
-            response = requests.head(url, headers=headers_req, verify=False, timeout=10, allow_redirects=True)
+            response = requests.head(url, hooks=REDIRECT_GUARD, headers=headers_req, verify=False, timeout=10, allow_redirects=True)
 
             result["URL"] = url
 

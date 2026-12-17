@@ -2,7 +2,7 @@ import requests
 import urllib3
 import concurrent.futures
 
-from backend.utils.target_resolver import build_target_candidates
+from backend.utils.target_resolver import build_target_candidates, REDIRECT_GUARD
 
 # Matikan warning SSL
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
@@ -58,7 +58,7 @@ def scan_single_target(target):
         try:
             # --- PHASE 1: Ignition RCE Check (CRITICAL) ---
             target_ign = f"{url}/_ignition/health-check"
-            r_health = session.get(target_ign, headers=HEADERS, timeout=TIMEOUT, verify=False)
+            r_health = session.get(target_ign, hooks=REDIRECT_GUARD, headers=HEADERS, timeout=TIMEOUT, verify=False)
             if r_health.status_code == 200 and "can_execute_commands" in r_health.text:
                 result["status"] = "CRITICAL"
                 result["payload"] = f"GET {target_ign}"
@@ -73,7 +73,7 @@ def scan_single_target(target):
                 for method in methods:
                     try:
                         resp = session.request(
-                            method=method,
+                            method=method, hooks=REDIRECT_GUARD,
                             url=endpoint,
                             headers=HEADERS,
                             timeout=TIMEOUT,
@@ -97,7 +97,7 @@ def scan_single_target(target):
 
             # --- PHASE 3: 404 Trigger (WARNING) ---
             bad_path = "/halaman_ini_pasti_tidak_ada_12345"
-            r_404 = session.get(f"{url}{bad_path}", headers=HEADERS, timeout=TIMEOUT, verify=False)
+            r_404 = session.get(f"{url}{bad_path}", hooks=REDIRECT_GUARD, headers=HEADERS, timeout=TIMEOUT, verify=False)
             for sig in signatures:
                 if sig in r_404.text:
                     result["status"] = "WARNING"

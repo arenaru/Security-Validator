@@ -9,6 +9,8 @@ services:
     restart: unless-stopped
     environment:
       - TZ=Asia/Jakarta
+      # Set true di .env cuma kalau memang perlu scan jaringan internal.
+      - SECVAL_ALLOW_PRIVATE_TARGETS=${SECVAL_ALLOW_PRIVATE_TARGETS:-false}
     volumes:
       - ./backend:/app/backend
       - ./docs:/app/docs

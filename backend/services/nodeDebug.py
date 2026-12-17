@@ -2,7 +2,7 @@ import requests
 import urllib3
 import concurrent.futures
 
-from backend.utils.target_resolver import build_target_candidates
+from backend.utils.target_resolver import build_target_candidates, REDIRECT_GUARD
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
@@ -61,7 +61,7 @@ def scan_single_target(target):
                 for payload in BAD_PAYLOADS:
                     try:
                         response = session.request(
-                            method=method,
+                            method=method, hooks=REDIRECT_GUARD,
                             url=url,
                             headers=HEADERS,
                             data=payload,

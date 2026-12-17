@@ -2,7 +2,7 @@ import requests
 import urllib3
 import concurrent.futures
 
-from backend.utils.target_resolver import build_target_candidates
+from backend.utils.target_resolver import build_target_candidates, REDIRECT_GUARD
 
 # Suppress SSL warnings
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
@@ -71,7 +71,7 @@ def check_cookie_security(target):
 
             # Make request with timeout
             response = session.get(
-                candidate,
+                candidate, hooks=REDIRECT_GUARD,
                 timeout=(3, 5),  # connect timeout 3s, read timeout 5s
                 verify=False,
                 allow_redirects=True,

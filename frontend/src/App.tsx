@@ -7,10 +7,11 @@ import {
   RotateCcw,
   Shield,
 } from 'lucide-react'
-import { scanApi } from './api/client'
+import { ApiError, scanApi } from './api/client'
 import { ScanForm } from './components/ScanForm'
 import { ProgressBar } from './components/ProgressBar'
 import { ResultsTable } from './components/ResultsTable'
+import { StatusDot } from './components/StatusDot'
 import type { ScanStatusResponse } from './types'
 
 function App() {
@@ -20,6 +21,7 @@ function App() {
   const [isDownloading, setIsDownloading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [elapsedSeconds, setElapsedSeconds] = useState(0)
+  const [connectionLost, setConnectionLost] = useState(false)
 
   const isScanning = scanStatus?.status === 'running' || scanStatus?.status === 'pending'
   const isFinished = scanStatus?.status === 'done' || scanStatus?.status === 'partial' || scanStatus?.status === 'failed'
@@ -35,24 +37,41 @@ function App() {
     return () => clearInterval(timer)
   }, [isScanning])
 
-  // Poll scan status
+  // Poll scan status. Each request is scheduled only after the previous one
+  // settles, and anything that resolves after cleanup is ignored.
   useEffect(() => {
     if (!scanId) return
 
-    const interval = setInterval(async () => {
+    let cancelled = false
+    let timer: ReturnType<typeof setTimeout>
+
+    const poll = async () => {
       try {
         const status = await scanApi.getScanStatus(scanId)
+        if (cancelled) return
         setScanStatus(status)
-
-        if (status.status === 'done' || status.status === 'partial' || status.status === 'failed') {
-          clearInterval(interval)
-        }
+        setConnectionLost(false)
+        if (status.status === 'done' || status.status === 'partial' || status.status === 'failed') return
       } catch (err) {
+        if (cancelled) return
         console.error('Error polling scan status:', err)
+        if (err instanceof ApiError && err.status === 404) {
+          setError('Scan tidak ditemukan di server (server di-restart atau hasil sudah kedaluwarsa). Jalankan scan ulang.')
+          setConnectionLost(false)
+          setScanStatus((previous) => previous && { ...previous, status: 'failed' })
+          return
+        }
+        setConnectionLost(true)
       }
-    }, 1000)
+      timer = setTimeout(poll, 1000)
+    }
 
-    return () => clearInterval(interval)
+    timer = setTimeout(poll, 1000)
+
+    return () => {
+      cancelled = true
+      clearTimeout(timer)
+    }
   }, [scanId])
 
   const handleStartScan = async (targets: string[], modules: string[]) => {
@@ -92,7 +111,7 @@ function App() {
         skippedTargets: [],
       })
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Gagal memulai proses scan.'
+      const message = err instanceof Error ? err.message : 'Gagal memulai proses scan'
       setError(message)
       console.error('Error starting scan:', err)
     } finally {
@@ -101,6 +120,13 @@ function App() {
   }
 
   const handleResetScan = () => {
+    if (
+      isScanning &&
+      !window.confirm('Scan masih berjalan. Tinggalkan? Proses di server tetap jalan, tapi hasilnya tidak bisa dibuka lagi.')
+    ) {
+      return
+    }
+    setConnectionLost(false)
     setScanId(null)
     setScanStatus(null)
     setError(null)
@@ -122,7 +148,7 @@ function App() {
       window.URL.revokeObjectURL(url)
     } catch (err) {
       console.error('Error downloading report:', err)
-      alert('Laporan Excel belum siap atau gagal diunduh.')
+      alert('Laporan Excel belum siap atau gagal diunduh')
     } finally {
       setIsDownloading(false)
     }
@@ -135,36 +161,25 @@ function App() {
   const hasResults = Boolean(scanStatus?.results && Object.keys(scanStatus.results).length > 0)
 
   return (
-    <div className="min-h-screen flex flex-col bg-gradient-to-br from-slate-950 via-slate-900 to-slate-950 text-slate-100 font-sans selection:bg-blue-600/30">
-      {/* Top Header */}
-      <header className="h-20 border-b border-slate-800 bg-slate-900/60 backdrop-blur-md sticky top-0 z-50">
-        <div className="max-w-[96rem] mx-auto h-full px-4 sm:px-6 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3">
-            <div className="h-11 w-11 rounded-xl bg-blue-600/20 border border-blue-500/30 flex items-center justify-center text-blue-500 shadow-sm shadow-blue-500/20">
-              <Shield size={24} />
-            </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <h1 className="text-xl font-bold tracking-tight text-slate-100">SecVal</h1>
-                <span className="px-2 py-0.5 rounded text-[10px] font-mono bg-blue-950/60 text-blue-400 border border-blue-800/60">
-                  v0.1.0
-                </span>
-              </div>
-              <p className="text-xs text-slate-400">Web Application Vulnerability Assessment</p>
-            </div>
+    <div className="min-h-screen flex flex-col bg-ink-900 text-fg font-sans">
+      <header className="h-14 border-b border-white/[0.08] bg-ink-900 sticky top-0 z-50">
+        <div className="max-w-[96rem] mx-auto h-full px-4 sm:px-8 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-3 min-w-0">
+            <Shield size={18} className="text-fg-2 shrink-0" aria-hidden="true" />
+            <h1 className="text-base font-medium text-fg">SecVal</h1>
+            <span className="hidden sm:inline text-[13px] text-fg-3 truncate">Penilaian keamanan aplikasi web</span>
           </div>
 
-          {/* Quick Header Actions (Print & Export) */}
-          <div className="flex items-center gap-2.5 no-print">
+          <div className="flex items-center gap-2 no-print">
             {hasResults && (
               <>
                 <button
                   type="button"
                   onClick={handlePrint}
-                  className="btn-secondary px-3.5 py-1.5 text-xs inline-flex items-center gap-1.5"
+                  className="btn-secondary"
                   title="Cetak atau simpan laporan ke PDF"
                 >
-                  <Printer size={14} />
+                  <Printer size={16} className="text-fg-2" aria-hidden="true" />
                   <span className="hidden sm:inline">Cetak / PDF</span>
                 </button>
 
@@ -172,17 +187,15 @@ function App() {
                   type="button"
                   onClick={handleDownloadReport}
                   disabled={isDownloading || !isFinished}
-                  className="btn-primary px-3.5 py-1.5 text-xs inline-flex items-center gap-1.5"
+                  className="btn-primary h-8 px-3 text-[13px]"
                   title="Unduh laporan lengkap format Microsoft Excel (.xlsx)"
                 >
                   {isDownloading ? (
-                    <Loader2 size={14} className="animate-spin" />
+                    <Loader2 size={16} className="animate-spin" aria-hidden="true" />
                   ) : (
-                    <Download size={14} />
+                    <Download size={16} aria-hidden="true" />
                   )}
-                  <span className="hidden sm:inline">
-                    {isDownloading ? 'Mengunduh...' : 'Unduh Excel (.xlsx)'}
-                  </span>
+                  <span className="hidden sm:inline">{isDownloading ? 'Mengunduh' : 'Unduh Excel'}</span>
                 </button>
               </>
             )}
@@ -191,31 +204,35 @@ function App() {
               <button
                 type="button"
                 onClick={handleResetScan}
-                className="btn-secondary px-3 py-1.5 text-xs inline-flex items-center gap-1 text-slate-300"
+                className="btn-secondary"
                 title="Reset dan mulai pengujian baru"
               >
-                <RotateCcw size={14} />
-                <span className="hidden sm:inline">Scan Baru</span>
+                <RotateCcw size={16} className="text-fg-2" aria-hidden="true" />
+                <span className="hidden sm:inline">Scan baru</span>
               </button>
             )}
           </div>
         </div>
       </header>
 
-      {/* Main Container */}
-      <main className="flex-1 max-w-[96rem] mx-auto px-4 sm:px-6 py-6 w-full space-y-6">
-        {/* Error Notification */}
+      <main className="flex-1 max-w-[96rem] mx-auto px-4 sm:px-8 py-8 w-full space-y-6">
         {error && (
-          <div className="p-4 bg-red-950/40 border border-red-800 rounded-xl text-red-300 text-sm flex items-start gap-3 shadow-lg">
-            <AlertTriangle size={18} className="text-red-400 shrink-0 mt-0.5" />
-            <div className="flex-1">
-              <strong className="font-semibold block text-red-200">Terjadi Kesalahan:</strong>
-              <span>{error}</span>
+          <div role="alert" className="card px-4 py-3 flex items-start gap-3 text-[13px]">
+            <AlertTriangle size={16} className="text-sev-insecure shrink-0 mt-0.5" aria-hidden="true" />
+            <div className="space-y-0.5">
+              <p className="font-medium text-fg">Gagal</p>
+              <p className="text-fg-2">{error}</p>
             </div>
           </div>
         )}
 
-        {/* Scan Setup Form */}
+        {connectionLost && (
+          <div role="status" className="card px-4 py-3 flex items-center gap-3 text-[13px] text-fg-2">
+            <Loader2 size={14} className="animate-spin text-sev-warning shrink-0" aria-hidden="true" />
+            Koneksi ke server terputus, mencoba lagi
+          </div>
+        )}
+
         <section className="no-print">
           <ScanForm
             onSubmit={handleStartScan}
@@ -226,7 +243,6 @@ function App() {
           />
         </section>
 
-        {/* Live Progress Bar (when scan is active or recently completed) */}
         {scanStatus && (
           <section className="no-print">
             <ProgressBar
@@ -239,72 +255,72 @@ function App() {
           </section>
         )}
 
-        {/* Results Section */}
         {hasResults && (
           <section className="space-y-4 pt-2">
-            {/* Results Header */}
-            <div className="pb-2 border-b border-slate-800/80 no-print">
-              <h2 className="text-lg font-bold text-slate-100">Hasil Pemeriksaan Keamanan</h2>
-              <p className="text-xs text-slate-400 mt-0.5">
-                Rincian hasil per modul pengujian. Pilih modul pada daftar di bawah.
-              </p>
-            </div>
-
-            {/* Module-Centric Detail Table */}
+            <h2 className="text-lg font-medium text-fg no-print">Hasil</h2>
             {scanStatus?.results && <ResultsTable results={scanStatus.results} />}
+          </section>
+        )}
 
-            {/* Skipped Targets (dropped by DNS/TCP pre-flight before scanning) */}
-            {scanStatus?.skippedTargets && scanStatus.skippedTargets.length > 0 && (
-              <div className="card p-5 border-slate-700/60 bg-slate-900/40 space-y-3 no-print">
-                <h3 className="text-sm font-semibold text-slate-200 flex items-center gap-2">
-                  <AlertTriangle size={16} className="text-slate-400" />
-                  Target dilewati ({scanStatus.skippedTargets.length}) — tidak dapat dijangkau
-                </h3>
-                <div className="space-y-1.5">
-                  {scanStatus.skippedTargets.map((item, idx) => (
-                    <div
-                      key={`${item.target}-${idx}`}
-                      className="text-xs p-2.5 rounded bg-slate-900/60 border border-slate-800 text-slate-300 flex items-start gap-2"
-                    >
-                      <strong className="text-slate-200 shrink-0 font-mono">{item.target}:</strong>
-                      <span className="text-slate-400 break-words">{item.reason}</span>
-                    </div>
-                  ))}
-                </div>
-              </div>
+        {scanStatus && (scanStatus.skippedTargets.length > 0 || scanStatus.errors.length > 0) && (
+          <section className="grid gap-4 lg:grid-cols-2 no-print">
+            {/* Targets dropped by the DNS/TCP pre-flight before scanning */}
+            {scanStatus.skippedTargets.length > 0 && (
+              <IssueList
+                title="Target dilewati, tidak dapat dijangkau"
+                count={scanStatus.skippedTargets.length}
+                items={scanStatus.skippedTargets.map((item) => ({ label: `${item.target}:`, text: item.reason, mono: true }))}
+              />
             )}
 
-            {/* Module Scan Errors (if any specific module crashed/timed out) */}
-            {scanStatus?.errors && scanStatus.errors.length > 0 && (
-              <div className="card p-5 border-amber-900/40 bg-amber-950/10 space-y-3 no-print">
-                <h3 className="text-sm font-semibold text-amber-300 flex items-center gap-2">
-                  <AlertTriangle size={16} className="text-amber-400" />
-                  Peringatan: Beberapa modul mengalami kendala ({scanStatus.errors.length})
-                </h3>
-                <div className="space-y-1.5">
-                  {scanStatus.errors.map((err, idx) => (
-                    <div
-                      key={idx}
-                      className="text-xs p-2.5 rounded bg-slate-900/60 border border-slate-800 text-slate-300 flex items-start gap-2"
-                    >
-                      <strong className="text-amber-400 shrink-0">{err.module}:</strong>
-                      <span className="text-slate-400 break-words">{err.message}</span>
-                    </div>
-                  ))}
-                </div>
-              </div>
+            {/* Modules that crashed or timed out */}
+            {scanStatus.errors.length > 0 && (
+              <IssueList
+                title="Modul dengan kendala"
+                count={scanStatus.errors.length}
+                tone="warning"
+                items={scanStatus.errors.map((err) => ({ label: `${err.module}:`, text: err.message }))}
+              />
             )}
           </section>
         )}
       </main>
 
-      {/* Footer */}
-      <footer className="border-t border-slate-800 bg-slate-900/50 py-5 no-print">
-        <div className="max-w-[96rem] mx-auto px-4 sm:px-6 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-500">
-          <div>SecVal v0.1.0 • Automated Web Vulnerability Assessment Platform</div>
-          <div>Gunakan hanya pada target yang memiliki otorisasi pengujian.</div>
+      <footer className="border-t border-white/[0.08] py-6 no-print">
+        <div className="max-w-[96rem] mx-auto px-4 sm:px-8 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-fg-3">
+          <div>
+            SecVal <span className="font-mono">v0.1.0</span>
+          </div>
+          <div>Gunakan hanya pada target yang memiliki otorisasi pengujian</div>
         </div>
       </footer>
+    </div>
+  )
+}
+
+interface IssueListProps {
+  title: string
+  count: number
+  tone?: 'neutral' | 'warning'
+  items: { label: string; text: string; mono?: boolean }[]
+}
+
+function IssueList({ title, count, tone = 'neutral', items }: IssueListProps) {
+  return (
+    <div className="card p-5 space-y-3">
+      <h3 className="flex items-center gap-2 text-sm font-medium text-fg">
+        <StatusDot status={tone === 'warning' ? 'warning' : 'error'} />
+        {title}
+        <span className="font-mono text-xs text-fg-3 tabular-nums">{count}</span>
+      </h3>
+      <ul className="divide-y divide-white/[0.06] rounded-lg border border-white/[0.08] bg-ink-950">
+        {items.map((item, idx) => (
+          <li key={`${item.label}-${idx}`} className="flex items-start gap-2 px-3 py-2 text-xs">
+            <strong className={`shrink-0 font-medium text-fg ${item.mono ? 'font-mono' : ''}`}>{item.label}</strong>
+            <span className="text-fg-2 break-words">{item.text}</span>
+          </li>
+        ))}
+      </ul>
     </div>
   )
 }

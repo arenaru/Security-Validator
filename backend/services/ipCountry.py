@@ -13,6 +13,7 @@ urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 _BATCH_URL = "http://ip-api.com/batch"
 _BATCH_FIELDS = "status,message,country,countryCode,city,isp,org,as,query"
 _BATCH_TIMEOUT = 15
+_BATCH_SIZE = 100  # ip-api rejects larger batches with HTTP 422
 
 
 def _resolve_to_ip(target: str) -> tuple[str, str | None, str | None]:
@@ -77,13 +78,16 @@ def run_ip_country_scan(targets_list: list[str], max_threads: int = 20) -> list[
             ip_to_indices.setdefault(ip, []).append(index)
 
     ip_results: dict[str, dict] = {}
-    batch_error: str | None = None
+    batch_errors: dict[str, str] = {}
 
-    if ip_to_indices:
+    ips = list(ip_to_indices)
+    for start in range(0, len(ips), _BATCH_SIZE):
+        chunk = ips[start:start + _BATCH_SIZE]
         try:
-            ip_results = _batch_lookup(list(ip_to_indices.keys()))
+            ip_results.update(_batch_lookup(chunk))
         except Exception as exc:
-            batch_error = f"ip-api.com batch request failed: {str(exc)[:150]}"
+            message = f"ip-api.com batch request failed: {str(exc)[:150]}"
+            batch_errors.update(dict.fromkeys(chunk, message))
 
     results: list[dict] = []
     for index, (target, ip, _) in enumerate(resolve_results):
@@ -91,8 +95,8 @@ def run_ip_country_scan(targets_list: list[str], max_threads: int = 20) -> list[
             results.append({"URL": target, "Status": "ERROR", "Detail": dns_errors[index]})
             continue
 
-        if batch_error:
-            results.append({"URL": target, "Status": "ERROR", "Detail": batch_error})
+        if ip in batch_errors:
+            results.append({"URL": target, "Status": "ERROR", "Detail": batch_errors[ip]})
             continue
 
         api_data = ip_results.get(ip, {})

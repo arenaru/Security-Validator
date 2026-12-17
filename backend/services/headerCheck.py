@@ -4,7 +4,7 @@ import urllib3
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
-from backend.utils.target_resolver import build_target_candidates
+from backend.utils.target_resolver import build_target_candidates, REDIRECT_GUARD
 
 # Disable warning SSL self-signed
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
@@ -57,7 +57,7 @@ def _check_single_target(url: str) -> dict:
         for candidate in candidates:
             try:
                 response = session.get(
-                    candidate,
+                    candidate, hooks=REDIRECT_GUARD,
                     headers=_HEADERS_REQ,
                     verify=False,
                     timeout=12,

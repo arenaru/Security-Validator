@@ -4,32 +4,57 @@
 
 @layer base {
   body {
-    @apply bg-slate-950 text-slate-100;
+    @apply bg-ink-900 text-fg antialiased;
+  }
+
+  ::selection {
+    @apply bg-accent/30;
   }
 }
 
 @layer components {
   .card {
-    @apply bg-slate-900 rounded-lg border border-slate-800 shadow-lg;
+    @apply bg-ink-850 rounded-xl border border-white/[0.08];
+  }
+
+  .focus-ring {
+    @apply focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60 focus-visible:ring-offset-0;
   }
 
   .btn-primary {
-    @apply px-4 py-2 bg-blue-600 text-white rounded-lg font-medium hover:bg-blue-700 transition-colors disabled:opacity-50 disabled:cursor-not-allowed;
+    @apply focus-ring inline-flex items-center justify-center gap-2 h-9 px-4 rounded-lg bg-accent-fill text-white text-sm font-medium transition-colors duration-150 ease-out hover:bg-accent-fill-hover disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-accent-fill;
   }
 
   .btn-secondary {
-    @apply px-4 py-2 bg-slate-800 text-slate-100 rounded-lg font-medium hover:bg-slate-700 transition-colors;
+    @apply focus-ring inline-flex items-center justify-center gap-2 h-8 px-3 rounded-lg bg-ink-800 border border-white/[0.08] text-fg text-[13px] font-medium transition-colors duration-150 ease-out hover:bg-ink-700 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-ink-800;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  }
+
+  .btn-link {
+    @apply focus-ring inline-flex items-center gap-1 rounded text-xs text-fg-2 transition-colors duration-150 ease-out hover:text-fg disabled:opacity-50 disabled:cursor-wait;
   }
 
   .input-field {
-    @apply w-full px-3 py-2 bg-slate-800 border border-slate-700 rounded-lg text-slate-100 placeholder-slate-500 focus:outline-none focus:border-blue-500 transition-colors;
+    @apply w-full px-3 py-2 rounded-lg bg-ink-950 border border-white/[0.08] text-fg text-[13px] placeholder-fg-3 transition-colors duration-150 ease-out focus:outline-none focus:border-accent/70 focus-visible:ring-2 focus-visible:ring-accent/30;
+  }
+
+  .field-label {
+    @apply text-[13px] font-medium text-fg;
+  }
+
+  .checkbox {
+    @apply h-3.5 w-3.5 rounded accent-accent cursor-pointer focus-ring;
+  }
+
+  .status-dot {
+    @apply inline-block h-1.5 w-1.5 shrink-0 rounded-full;
   }
 }
 
 @media print {
   body {
-    background: #0b0f17 !important;
-    color: #f1f5f9 !important;
+    background: #141415 !important;
+    color: #ededed !important;
     -webkit-print-color-adjust: exact;
     print-color-adjust: exact;
   }

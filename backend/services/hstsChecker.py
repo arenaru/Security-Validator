@@ -2,7 +2,7 @@ import requests
 import urllib3
 import concurrent.futures
 
-from backend.utils.target_resolver import build_target_candidates
+from backend.utils.target_resolver import build_target_candidates, REDIRECT_GUARD
 
 # Disable SSL warnings for cleaner output
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
@@ -32,7 +32,7 @@ def run_hsts_scan(targets, max_threads=20):
         for target in candidates:
             try:
                 # allow_redirects=True PENTING: Header HSTS harus ada di final destination
-                r = requests.get(target, headers=headers, timeout=TIMEOUT, verify=False, allow_redirects=True)
+                r = requests.get(target, hooks=REDIRECT_GUARD, headers=headers, timeout=TIMEOUT, verify=False, allow_redirects=True)
 
                 if r.status_code == 404:
                     last_not_found = f"{target} | NOT_FOUND | 404 | Not Found"
