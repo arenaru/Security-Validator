@@ -6,12 +6,11 @@ from unittest import mock
 
 import pytest
 import requests
-from openpyxl import load_workbook
 from pydantic import TypeAdapter, ValidationError
 from requests.adapters import BaseAdapter
 
 from backend.controllers import scan_controller
-from backend.models.scan_models import ModuleResult, ResultStatus, ScanJob, normalize_result_status
+from backend.models.scan_models import ResultStatus, normalize_result_status
 from backend.schemas.scan_schemas import ScanCreateRequest
 from backend.services import certifExpired, ipCountry, sslHostnameMismatch
 from backend.services.scan_service import InMemoryScanStore, ScanService
@@ -79,21 +78,6 @@ def test_redirect_to_private_address_is_not_followed(monkeypatch):
     assert adapter.requested == ["http://public.example.com/"]
 
 
-def test_report_neutralizes_formulas_and_control_characters():
-    service = ScanService(store=InMemoryScanStore())
-    job = ScanJob(targets=["example.com"], modules=["HSTS Security Check"])
-    job.results["HSTS Security Check"] = [ModuleResult.from_legacy(
-        "HSTS Security Check",
-        {"URL": "https://example.com", "Status": "SECURE", "Detail": "=1+1\x01"},
-    )]
-    service.store.save(job)
-
-    sheet = load_workbook(__import__("io").BytesIO(service.build_xlsx_report(job.scan_id)))["HSTS Security Check"]
-    cell = sheet["D2"]
-    assert cell.data_type == "s"
-    assert cell.value == "'=1+1"
-
-
 # --- 2. Correct findings ---------------------------------------------------
 
 def _run_with_verify_error(check, code):
@@ -139,7 +123,6 @@ def test_status_vocabulary(raw, expected):
 
 def test_blocking_routes_are_not_coroutines():
     assert not inspect.iscoroutinefunction(scan_controller.create_scan)
-    assert not inspect.iscoroutinefunction(scan_controller.download_scan_report)
 
 
 def test_every_module_gets_its_own_engine_worker(monkeypatch):

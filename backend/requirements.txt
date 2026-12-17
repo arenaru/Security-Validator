@@ -1,6 +1,5 @@
 requests
 urllib3
-openpyxl
 fastapi>=0.104.0
 uvicorn[standard]>=0.24.0
 pytest>=8.0,<10.0

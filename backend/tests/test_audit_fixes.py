@@ -6,9 +6,8 @@ from unittest import mock
 
 import pytest
 import requests
-from openpyxl import load_workbook
 
-from backend.models.scan_models import ModuleResult, ScanJob, ScanJobStatus, ScanOptions
+from backend.models.scan_models import ModuleResult, ScanJob, ScanJobStatus
 from backend.schemas.scan_schemas import ScanCreateRequest
 from backend.services import (
     certifExpired,
@@ -393,27 +392,3 @@ def test_ports_are_probed_at_the_same_time(monkeypatch):
     probe = target_resolver.probe_host_ports("blackhole.example.com")
     assert time.monotonic() - start < 0.55
     assert probe.is_reachable is False
-
-
-# --- Report -----------------------------------------------------------------
-
-def test_report_keeps_truncated_sheet_names_unique_and_flattens_lists():
-    used: set[str] = set()
-    first = ScanService._sheet_name("B" * 40, used)
-    second = ScanService._sheet_name("B" * 40, used)
-    assert len(first) == len(second) == 31
-    assert first != second
-    assert scan_service_module._safe_cell(["X-Frame-Options", "CSP"]) == "X-Frame-Options, CSP"
-
-
-def test_report_is_written_without_pandas():
-    service = ScanService(store=InMemoryScanStore())
-    job = ScanJob(targets=["example.com"], modules=["PHP Version Disclosure"])
-    job.results["PHP Version Disclosure"] = [ModuleResult.from_legacy(
-        "PHP Version Disclosure", {"URL": "https://example.com", "status": "DISCLOSURE", "details": "PHP 7.4"},
-    )]
-    service.store.save(job)
-    import io
-    workbook = load_workbook(io.BytesIO(service.build_xlsx_report(job.scan_id)))
-    assert workbook.sheetnames == ["summary", "PHP Version Disclosure"]
-    assert [c.value for c in workbook["summary"][2]] == ["PHP Version Disclosure", 1]

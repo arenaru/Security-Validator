@@ -3,6 +3,11 @@
 @tailwind utilities;
 
 @layer base {
+  /* The UI is dark-only: native checkboxes, selects and scrollbars must render dark too */
+  html {
+    color-scheme: dark;
+  }
+
   body {
     @apply bg-ink-900 text-fg antialiased;
   }
@@ -18,7 +23,7 @@
   }
 
   .focus-ring {
-    @apply focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60 focus-visible:ring-offset-0;
+    @apply focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-0;
   }
 
   .btn-primary {
@@ -31,7 +36,7 @@
   }
 
   .btn-link {
-    @apply focus-ring inline-flex min-h-8 items-center gap-1 rounded px-2 text-xs text-fg-2 transition-colors duration-150 ease-out hover:text-fg disabled:opacity-50 disabled:cursor-wait;
+    @apply focus-ring inline-flex min-h-8 items-center gap-1 whitespace-nowrap rounded px-2 text-xs text-fg-2 transition-colors duration-150 ease-out hover:text-fg disabled:opacity-50 disabled:cursor-wait;
   }
 
   .input-field {
@@ -48,22 +53,5 @@
 
   .status-dot {
     @apply inline-block h-1.5 w-1.5 shrink-0 rounded-full;
-  }
-}
-
-/* Print is a light, paper report (see PrintReport); the dark interactive UI is hidden. */
-@media print {
-  body {
-    background: #ffffff !important;
-    color: #000000 !important;
-  }
-
-  .no-print {
-    display: none !important;
-  }
-
-  table,
-  tr {
-    page-break-inside: avoid;
   }
 }

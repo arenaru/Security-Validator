@@ -1,4 +1,4 @@
-import { useState, useId, useRef } from 'react'
+import { useEffect, useState, useId, useRef } from 'react'
 import {
   AlertTriangle,
   CheckCircle2,
@@ -135,6 +135,8 @@ export function ScanForm({
   const fileInputRef = useRef<HTMLInputElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const firstModuleRef = useRef<HTMLInputElement>(null)
+  const expandButtonRef = useRef<HTMLButtonElement>(null)
+  const collapseButtonRef = useRef<HTMLButtonElement>(null)
 
   const formId = useId()
   const fileInputId = `${formId}-file`
@@ -244,8 +246,21 @@ export function ScanForm({
     cookies: Cookie,
   }
 
+  const showSummary = collapsed && (hasResults || isScanning)
+
+  // Collapsing or expanding unmounts the focused control; hand focus to the toggle that replaced it
+  const didMount = useRef(false)
+  useEffect(() => {
+    if (!didMount.current) {
+      didMount.current = true
+      return
+    }
+    const toggle = showSummary ? expandButtonRef : collapseButtonRef
+    toggle.current?.focus()
+  }, [showSummary])
+
   // Collapsed summary (when results exist or a scan is running)
-  if (collapsed && (hasResults || isScanning)) {
+  if (showSummary) {
     const shownTargets = scanTargets ?? validTargets
     const shownModuleCount = scanModuleCount ?? selectedModules.length
     return (
@@ -264,7 +279,7 @@ export function ScanForm({
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
-          <button type="button" onClick={() => setCollapsed(false)} className="btn-secondary">
+          <button ref={expandButtonRef} type="button" onClick={() => setCollapsed(false)} className="btn-secondary">
             Edit targets / modules
             <ChevronDown size={16} className="text-fg-3" aria-hidden="true" />
           </button>
@@ -285,7 +300,7 @@ export function ScanForm({
         </div>
 
         {(hasResults || isScanning) && (
-          <button type="button" onClick={() => setCollapsed(true)} className="btn-link">
+          <button ref={collapseButtonRef} type="button" onClick={() => setCollapsed(true)} className="btn-link">
             Hide panel
             <ChevronUp size={14} aria-hidden="true" />
           </button>
@@ -295,11 +310,11 @@ export function ScanForm({
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 p-6">
         {/* Targets */}
         <div className="lg:col-span-5 flex flex-col gap-3">
-          <div className="flex items-center justify-between gap-3 min-h-8">
+          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 min-h-8">
             <label htmlFor={formId} className="field-label">
               Target
             </label>
-            <div className="flex items-center gap-1">
+            <div className="flex flex-wrap items-center gap-1">
               <input
                 ref={fileInputRef}
                 id={fileInputId}
@@ -522,7 +537,7 @@ export function ScanForm({
           ) : (
             <span>
               Start security scan
-              <span className="ml-2 font-mono text-xs text-white/70 tabular-nums">
+              <span className="ml-2 font-mono text-xs font-normal text-white tabular-nums">
                 {plural(validTargets.length, 'target')} · {plural(selectedModules.length, 'module')}
               </span>
             </span>

@@ -2,11 +2,6 @@ from __future__ import annotations
 
 import concurrent.futures
 from dataclasses import dataclass
-from io import BytesIO
-
-from openpyxl import Workbook
-from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
-from openpyxl.styles import Font, PatternFill
 
 from backend.models.scan_models import (
 	INFORMATIONAL_MODULES,
@@ -22,14 +17,6 @@ from backend.models.scan_models import (
 	utc_now,
 )
 from backend.schemas.scan_schemas import ScanCreateRequest, ScanStatusResponse, ScanSummaryResponse, merge_domain_status, normalize_target_domain
-from backend.utils.report_columns import (
-	GENERIC_COLUMNS,
-	HTTP_CODE_COLUMNS,
-	MODULE_COLUMNS,
-	ROW_NUMBER_HEADER,
-	code_fill_bucket,
-	resolve_cell,
-)
 from backend.utils.scanner_engine import iter_scanning_engine_results
 from backend.utils.target_resolver import (
 	UnsafeTargetError,
@@ -48,31 +35,10 @@ _STORE_TTL_SECONDS = 4 * 3600  # 4 hours
 # than job parallelism, which governs the expensive HTTP modules.
 _PORT_PROBE_THREADS = 50
 
-# Light tints of the UI's code colors, with dark text so they stay readable on
-# Excel's white background. Built once: every tinted cell shares these objects.
-_CODE_CELL_STYLES: dict[str, tuple[PatternFill, Font]] = {
-	"ok": (PatternFill(start_color="FFD1FAE5", end_color="FFD1FAE5", fill_type="solid"), Font(color="FF065F46", bold=True)),
-	"error": (PatternFill(start_color="FFFEF3C7", end_color="FFFEF3C7", fill_type="solid"), Font(color="FF92400E", bold=True)),
-	"none": (PatternFill(start_color="FFE2E8F0", end_color="FFE2E8F0", fill_type="solid"), Font(color="FF475569", bold=True)),
-}
-
-_EXCEL_SHEET_NAME_LIMIT = 31
-
-
 def _empty_counts() -> dict[str, int]:
 	return {"secure": 0, "warning": 0, "insecure": 0, "error": 0, "info": 0}
 
 
-def _safe_cell(value: object) -> object:
-	"""Scanned servers control much of this text: keep it from breaking or scripting the sheet."""
-	if isinstance(value, (list, tuple, set)):
-		value = ", ".join(str(item) for item in value)
-	elif isinstance(value, dict):
-		value = str(value)
-	if not isinstance(value, str):
-		return value
-	value = ILLEGAL_CHARACTERS_RE.sub("", value)
-	return f"'{value}" if value.startswith("=") else value
 
 
 def _target_key(target: str) -> str:
@@ -344,104 +310,6 @@ class ScanService:
 		job = self.require_job(scan_id)
 		with job.lock:
 			return ScanSummaryResponse.from_job(job)
-
-	def build_xlsx_report(self, scan_id: str) -> bytes:
-		job = self.require_job(scan_id)
-		with job.lock:
-			modules = list(job.modules)
-			results = {name: list(items) for name, items in job.results.items()}
-
-		workbook = Workbook()
-		summary = workbook.active
-		summary.title = "summary"
-		summary.append(["module", "count"])
-		for module_name in modules:
-			summary.append([module_name, len(results.get(module_name, []))])
-
-		used_sheet_names = {"summary"}
-		for module_name in modules:
-			module_items = results.get(module_name, [])
-			sheet_name = self._sheet_name(module_name, used_sheet_names)
-			spec = MODULE_COLUMNS.get(module_name)
-
-			if spec is None:
-				headers = list(GENERIC_COLUMNS)
-				rows = [self._generic_row(item) for item in module_items]
-			else:
-				headers = [header for header, _ in spec]
-				rows = [self._spec_row(item, spec, index) for index, item in enumerate(module_items, start=1)]
-
-			# Headers are written even when a module returned no rows.
-			sheet = workbook.create_sheet(sheet_name)
-			sheet.append(headers)
-			for row in rows:
-				sheet.append([row.get(header) for header in headers])
-
-			code_columns = HTTP_CODE_COLUMNS.get(module_name)
-			if code_columns:
-				self._fill_code_cells(sheet, headers, rows, code_columns)
-
-		bio = BytesIO()
-		workbook.save(bio)
-		return bio.getvalue()
-
-	@staticmethod
-	def _sheet_name(module_name: str, used: set[str]) -> str:
-		"""Excel caps sheet names at 31 characters; keep truncated names unique."""
-		base = (module_name or "results")[:_EXCEL_SHEET_NAME_LIMIT]
-		name, counter = base, 2
-		while name.lower() in {u.lower() for u in used}:
-			suffix = f" ({counter})"
-			name = f"{base[:_EXCEL_SHEET_NAME_LIMIT - len(suffix)]}{suffix}"
-			counter += 1
-		used.add(name)
-		return name
-
-	def _generic_row(self, item: ModuleResult) -> dict[str, object]:
-		return {
-			"module": item.module,
-			"target": _safe_cell(item.target),
-			"status": item.status.value,
-			"details": _safe_cell(item.details),
-			"vuln_name": _safe_cell(item.vuln_name),
-		}
-
-	def _spec_row(
-		self,
-		item: ModuleResult,
-		spec: tuple[tuple[str, tuple[str, ...]], ...],
-		row_number: int,
-	) -> dict[str, object]:
-		row: dict[str, object] = {}
-		for header, keys in spec:
-			if header == ROW_NUMBER_HEADER and not keys:
-				row[header] = row_number
-				continue
-			value = resolve_cell(item.raw, keys)
-			row[header] = "N/A" if value is None else _safe_cell(value)
-		return row
-
-	def _fill_code_cells(
-		self,
-		worksheet: object,
-		headers: list[str],
-		rows: list[dict[str, object]],
-		code_columns: frozenset[str],
-	) -> None:
-		"""Tint HTTP code cells to match the UI (light tints, dark text, for a white sheet)."""
-		for header in code_columns:
-			if header not in headers:
-				continue
-			column_index = headers.index(header) + 1
-			for offset, row in enumerate(rows):
-				style = _CODE_CELL_STYLES.get(code_fill_bucket(row.get(header)))
-				if style is None:
-					continue
-				fill, font = style
-				# +2: row 1 is the header, and enumerate starts at 0.
-				cell = worksheet.cell(row=offset + 2, column=column_index)
-				cell.fill = fill
-				cell.font = font
 
 	def require_job(self, scan_id: str) -> ScanJob:
 		job = self.store.get(scan_id)

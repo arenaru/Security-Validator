@@ -13,7 +13,6 @@ servers:
 tags:
   - name: health
   - name: scans
-  - name: reports
 
 paths:
   /api/health:
@@ -139,43 +138,6 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ScanSummaryResponse'
-        '404':
-          $ref: '#/components/responses/NotFound'
-
-  /api/scans/{scanId}/report.xlsx:
-    get:
-      tags: [reports]
-      summary: Download XLSX report for a completed scan
-      operationId: downloadScanReport
-      parameters:
-        - $ref: '#/components/parameters/ScanId'
-      responses:
-        '200':
-          description: XLSX binary stream
-          headers:
-            Content-Disposition:
-              description: Attachment filename
-              schema:
-                type: string
-                example: attachment; filename="VA_Scan_Report_d6f0e4f4.xlsx"
-          content:
-            application/vnd.openxmlformats-officedocument.spreadsheetml.sheet:
-              schema:
-                type: string
-                format: binary
-        '409':
-          description: Scan not completed yet
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
-              examples:
-                notReady:
-                  value:
-                    error:
-                      code: SCAN_NOT_READY
-                      message: Report is available only when status is done
-                      traceId: 472f9ddc7d
         '404':
           $ref: '#/components/responses/NotFound'
 

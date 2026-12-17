@@ -10,7 +10,6 @@ This file summarizes the contract in docs/openapi.yaml for quick implementation 
 - POST /api/scans
 - GET /api/scans/{scanId}
 - GET /api/scans/{scanId}/summary
-- GET /api/scans/{scanId}/report.xlsx
 
 ## Core Request
 POST /api/scans

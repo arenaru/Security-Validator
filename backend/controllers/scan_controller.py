@@ -7,7 +7,7 @@ import uuid
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import asdict
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from backend.models.scan_models import utc_now
 from backend.schemas.scan_schemas import (
@@ -144,30 +144,3 @@ def get_scan_summary(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=error_response("SCAN_NOT_FOUND", f"scanId '{scan_id}' not found"),
         ) from exc
-
-
-@router.get("/scans/{scan_id}/report.xlsx", tags=["reports"])
-def download_scan_report(
-    scan_id: str,
-    service: ScanService = Depends(get_scan_service),
-) -> Response:
-    job = service.store.get(scan_id)
-    if not job:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=error_response("SCAN_NOT_FOUND", f"scanId '{scan_id}' not found"),
-        )
-
-    if job.status.value not in {"done", "partial"}:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=error_response("SCAN_NOT_READY", "Report is available only when status is done or partial"),
-        )
-
-    report_bytes = service.build_xlsx_report(scan_id)
-    filename = f"VA_Scan_Report_{scan_id[:8]}.xlsx"
-    return Response(
-        content=report_bytes,
-        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
-    )

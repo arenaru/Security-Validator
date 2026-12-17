@@ -17,7 +17,13 @@ export const STATUS_DOT_CLASS: Record<string, string> = {
   error: 'bg-fg-3',
 }
 
+/** Info is a fact about a host, not a verdict, so it gets no dot (only a spacer, to keep labels aligned). */
+const NO_DOT = new Set(['info', 'disclosure'])
+
 export function StatusDot({ status, title }: { status: string; title?: string }) {
+  if (NO_DOT.has(status.toLowerCase())) {
+    return <span className="status-dot invisible" aria-hidden="true" />
+  }
   return (
     <span
       className={`status-dot ${STATUS_DOT_CLASS[status.toLowerCase()] ?? 'bg-fg-3'}`}

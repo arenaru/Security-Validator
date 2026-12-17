@@ -24,6 +24,14 @@ function startScan() {
   fireEvent.click(screen.getByRole('button', { name: /Start security scan/ }))
 }
 
+const twoModulesDone: ScanStatusResponse = {
+  ...finishedWithoutResults, skippedTargets: [], modules: ['HSTS Security Check', 'Security Headers Check'],
+  results: {
+    'HSTS Security Check': [{ module: 'HSTS Security Check', target: 'https://down.test', status: 'insecure', details: 'HSTS missing' }],
+    'Security Headers Check': [{ module: 'Security Headers Check', target: 'https://down.test', status: 'secure', details: '-' }],
+  },
+}
+
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
 describe('App', () => {
@@ -102,17 +110,47 @@ describe('App', () => {
   })
 
   it('opens finished results grouped by target', async () => {
-    const done: ScanStatusResponse = {
-      ...finishedWithoutResults, skippedTargets: [],
-      results: { 'HSTS Security Check': [{ module: 'HSTS Security Check', target: 'https://down.test', status: 'insecure', details: 'HSTS missing' }] },
-    }
-    vi.spyOn(scanApi, 'getScanStatus').mockResolvedValue(done)
+    vi.spyOn(scanApi, 'getScanStatus').mockResolvedValue(twoModulesDone)
     startScan()
 
-    const row = await screen.findByRole('button', { name: 'down.test' }, { timeout: 3000 })
-    fireEvent.click(row)
-    // Scoped to the on-screen view; the print-only report repeats the same text
-    expect(within(screen.getByRole('tabpanel')).getByText('HSTS missing')).toBeTruthy()
+    fireEvent.click(await screen.findByRole('button', { name: /down\.test/ }, { timeout: 3000 }))
+    expect(within(screen.getByRole('region', { name: 'down.test' })).getByText('HSTS missing')).toBeTruthy()
+    expect(screen.getByRole('heading', { level: 2 }).textContent).toBe('By target')
     expect(document.title).toBe('Done · SecVal')
+  })
+
+  it('lists the scanned modules in the sidebar and opens one as a table', async () => {
+    vi.spyOn(scanApi, 'getScanStatus').mockResolvedValue(twoModulesDone)
+    startScan()
+
+    // The status dot is colour only; the row says it in words
+    const hsts = await screen.findByRole('button', { name: /HSTS.*has insecure findings/ }, { timeout: 3000 })
+    fireEvent.click(hsts)
+
+    const heading = screen.getByRole('heading', { level: 2 })
+    expect(heading.textContent).toBe('HSTS Security Check')
+    expect(document.activeElement).toBe(heading)
+    expect(hsts.getAttribute('aria-current')).toBe('true')
+    expect(screen.getByRole('region', { name: 'HSTS Security Check results' })).toBeTruthy()
+    // Short lists get no filter box
+    expect(screen.queryByLabelText('Filter modules')).toBeNull()
+  })
+
+  it('groups problems by issue', async () => {
+    vi.spyOn(scanApi, 'getScanStatus').mockResolvedValue(twoModulesDone)
+    startScan()
+
+    await screen.findByRole('region', { name: 'down.test' }, { timeout: 3000 })
+    fireEvent.click(screen.getByRole('button', { name: /By issue/ }))
+    expect(screen.getByRole('heading', { name: /Insecure/ })).toBeTruthy()
+    expect(screen.getByRole('button', { name: /HSTS Security Check.*1 host/ })).toBeTruthy()
+  })
+
+  it('opens a one-module scan straight on its table, without a view switch', async () => {
+    vi.spyOn(scanApi, 'getScanStatus').mockResolvedValue({ ...twoModulesDone, modules: ['HSTS Security Check'] })
+    startScan()
+
+    expect(await screen.findByRole('region', { name: 'HSTS Security Check results' }, { timeout: 3000 })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /By issue/ })).toBeNull()
   })
 })

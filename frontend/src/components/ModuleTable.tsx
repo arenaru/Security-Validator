@@ -11,11 +11,11 @@ import type { ReactNode } from 'react'
 import type { ModuleResult } from '../types'
 import { STATUS_DOT_CLASS, StatusDot, sentenceCase } from './StatusDot'
 import { plural } from '../utils/plural'
-import { SEVERITY_LABEL, sortModuleNames } from '../utils/findings'
-import { rovingKeyDown } from '../utils/roving'
+import { SEVERITY_LABEL } from '../utils/findings'
 
-interface ResultsTableProps {
-  results: Record<string, ModuleResult[]>
+interface ModuleTableProps {
+  moduleName: string
+  items: ModuleResult[]
 }
 
 function normalizeCell(value: unknown): string {
@@ -395,298 +395,180 @@ const SUMMARY_LABEL: Record<SummaryKey, string> = {
   error: 'Error',
 }
 
-function tabId(moduleName: string): string {
-  return `module-tab-${moduleName.replace(/[^a-z0-9]+/gi, '-').toLowerCase()}`
-}
-
 /** The target column stays visible while a wide table scrolls sideways (mostly on phones). */
 function isStickyColumn(column: ColumnDef, index: number): boolean {
   return index === 1 && (column.key === 'target' || column.key === 'url')
 }
 
-// Memoised: the parent re-renders on every poll, but results only change when a module finishes
-export const ResultsTable = memo(function ResultsTable({ results }: ResultsTableProps) {
-  const [selectedModule, setSelectedModule] = useState<string | null>(null)
-  const [moduleSearch, setModuleSearch] = useState('')
-  const [sortByModule, setSortByModule] = useState<Record<string, SortState>>({})
+/**
+ * One module's rows as a sortable, filterable table. Which module is shown is
+ * chosen in the sidebar; give this a `key` of the module name so sorting and
+ * the filter start fresh for each module.
+ */
+export const ModuleTable = memo(function ModuleTable({ moduleName, items }: ModuleTableProps) {
+  const [query, setQuery] = useState('')
+  const [sortState, setSortState] = useState<SortState | null>(null)
 
-  // Same order as the scan form, not the order modules happened to finish
-  const moduleEntries = useMemo(
-    () => sortModuleNames(Object.keys(results)).map((name) => [name, results[name]] as [string, ModuleResult[]]),
-    [results],
-  )
-  const activeModuleName = moduleEntries.some(([moduleName]) => moduleName === selectedModule)
-    ? selectedModule!
-    : moduleEntries[0]?.[0]
-  const activeItems = useMemo(
-    () => moduleEntries.find(([moduleName]) => moduleName === activeModuleName)?.[1] ?? [],
-    [moduleEntries, activeModuleName],
-  )
+  const columns = useMemo(() => getColumnsForModule(moduleName), [moduleName])
 
-  const activeColumns = useMemo(() => getColumnsForModule(activeModuleName ?? ''), [activeModuleName])
-  const activeSortState = sortByModule[activeModuleName ?? '']
+  const filteredRows = useMemo(() => {
+    const rows = items.map((item, originalIndex) => ({ item, originalIndex }))
+    const needle = query.trim().toLowerCase()
+    if (!needle) return rows
+    return rows.filter(({ item }) => getUrl(item).toLowerCase().includes(needle) || getDetail(item).toLowerCase().includes(needle))
+  }, [items, query])
 
-  const getModuleSummary = (items: ModuleResult[]) => {
-    return items.reduce(
-      (summary, item) => {
-        summary[item.status] = (summary[item.status] ?? 0) + 1
-        return summary
-      },
-      {} as Record<string, number>
+  const sortedRows = useMemo(() => {
+    if (!sortState) return filteredRows
+    const column = columns.find((item) => item.key === sortState.key)
+    if (!column?.sortable || !column.sortValue) return filteredRows
+    return [...filteredRows].sort((first, second) =>
+      compareSortValues(
+        column.sortValue!(first.item, first.originalIndex),
+        column.sortValue!(second.item, second.originalIndex),
+        sortState.direction,
+      ),
+    )
+  }, [filteredRows, sortState, columns])
+
+  const toggleSort = (column: ColumnDef) => {
+    if (!column.sortable) return
+    setSortState((current) =>
+      current?.key === column.key
+        ? { key: column.key, direction: current.direction === 'asc' ? 'desc' : 'asc' }
+        : { key: column.key, direction: 'asc' },
     )
   }
 
-  // Filter items by quick search inside module
-  const filteredItems = useMemo(() => {
-    const rows = activeItems.map((item, originalIndex) => ({ item, originalIndex }))
-    if (!moduleSearch.trim()) return rows
-    const q = moduleSearch.toLowerCase()
-    return rows.filter(({ item }) => {
-      const url = getUrl(item).toLowerCase()
-      const detail = getDetail(item).toLowerCase()
-      return url.includes(q) || detail.includes(q)
-    })
-  }, [activeItems, moduleSearch])
-
-  const sortedRows = useMemo(() => {
-    const rows = filteredItems
-    if (!activeSortState) return rows
-
-    const column = activeColumns.find((item) => item.key === activeSortState.key)
-    if (!column?.sortable || !column.sortValue) return rows
-
-    return [...rows].sort((first, second) => {
-      const firstValue = column.sortValue!(first.item, first.originalIndex)
-      const secondValue = column.sortValue!(second.item, second.originalIndex)
-      return compareSortValues(firstValue, secondValue, activeSortState.direction)
-    })
-  }, [filteredItems, activeSortState, activeColumns])
-
-  const toggleSort = (column: ColumnDef) => {
-    if (!column.sortable || !activeModuleName) return
-
-    setSortByModule((previous) => {
-      const current = previous[activeModuleName]
-      if (!current || current.key !== column.key) {
-        return { ...previous, [activeModuleName]: { key: column.key, direction: 'asc' } }
-      }
-
-      const nextDirection: SortDirection = current.direction === 'asc' ? 'desc' : 'asc'
-      return { ...previous, [activeModuleName]: { key: column.key, direction: nextDirection } }
-    })
-  }
-
-  const moduleNames = moduleEntries.map(([name]) => name)
-  const selectModule = (name: string) => {
-    setSelectedModule(name)
-    setModuleSearch('')
-  }
-
-  if (moduleEntries.length === 0) {
-    return <div className="card p-8 text-center text-[13px] text-fg-2">No modules have finished yet</div>
-  }
-
-  const activeSummary = getModuleSummary(activeItems)
+  const counts = items.reduce<Record<string, number>>((summary, item) => {
+    summary[item.status] = (summary[item.status] ?? 0) + 1
+    return summary
+  }, {})
   const strip = SUMMARY_ORDER.map((key) => ({
     key,
-    count: SUMMARY_KEYS[key].reduce((sum, status) => sum + (activeSummary[status] ?? 0), 0),
+    count: SUMMARY_KEYS[key].reduce((sum, status) => sum + (counts[status] ?? 0), 0),
   })).filter((part) => part.count > 0)
 
   return (
-    <div className="space-y-4">
-      {/* Module selector: dropdown on mobile, tabs on desktop */}
-      <div className="sm:hidden">
-        <label className="sr-only" htmlFor="module-select">Module</label>
-        <select
-          id="module-select"
-          value={activeModuleName}
-          onChange={(e) => selectModule(e.target.value)}
-          className="input-field"
-        >
-          {moduleEntries.map(([name, items]) => (
-            <option key={name} value={name}>
-              {name} ({items.length})
-            </option>
-          ))}
-        </select>
-      </div>
-
-      {/* Wraps instead of scrolling, so no module is hidden off-screen */}
-      <div className="hidden sm:flex flex-wrap items-center gap-1" role="tablist" aria-label="Modules">
-        {moduleEntries.map(([name, items], position) => {
-          const summary = getModuleSummary(items)
-          const isActive = name === activeModuleName
-          const hasInsecure = (summary.insecure ?? 0) > 0
-          const hasWarning = (summary.warning ?? 0) > 0
-
-          return (
-            <button
-              key={name}
-              type="button"
-              id={tabId(name)}
-              role="tab"
-              aria-selected={isActive}
-              aria-controls="module-panel"
-              tabIndex={isActive ? 0 : -1}
-              onClick={() => selectModule(name)}
-              onKeyDown={(event) => rovingKeyDown(event, moduleNames, position, selectModule)}
-              className={`focus-ring shrink-0 h-8 px-3 rounded-lg border text-[13px] inline-flex items-center gap-2 transition-colors duration-150 ease-out ${
-                isActive
-                  ? 'bg-ink-800 border-white/[0.08] text-fg shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]'
-                  : 'border-transparent text-fg-2 hover:bg-ink-850 hover:text-fg'
-              }`}
-            >
-              {hasInsecure && <StatusDot status="insecure" />}
-              {!hasInsecure && hasWarning && <StatusDot status="warning" />}
-              <span>{name}</span>
-              {/* The dot is colour only; say it in words for screen readers */}
-              {hasInsecure && <span className="sr-only">, has insecure findings</span>}
-              {!hasInsecure && hasWarning && <span className="sr-only">, has warnings</span>}
-              <span className="font-mono text-xs text-fg-3 tabular-nums">{items.length}</span>
-            </button>
-          )
-        })}
-      </div>
-
-      {activeModuleName && (
-        <section
-          id="module-panel"
-          role="tabpanel"
-          aria-labelledby={tabId(activeModuleName)}
-          className="card overflow-hidden"
-        >
-          <div className="border-b border-white/[0.08] px-5 py-4 space-y-3">
-            <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
-              <h3 className="flex items-baseline gap-3 text-base font-medium text-fg">
-                {activeModuleName}
-                <span className="font-mono text-xs font-normal text-fg-3 tabular-nums">{plural(activeItems.length, 'result')}</span>
-              </h3>
-
-              <div className="flex items-center gap-2 flex-wrap w-full md:w-auto">
-                <div className="relative w-full md:w-52">
-                  <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-fg-3" aria-hidden="true" />
-                  <input
-                    type="text"
-                    value={moduleSearch}
-                    onChange={(e) => setModuleSearch(e.target.value)}
-                    placeholder="Filter"
-                    aria-label="Filter table"
-                    className="input-field h-10 sm:h-8 py-0 pl-8 pr-8"
-                  />
-                  {moduleSearch && (
-                    <button
-                      type="button"
-                      onClick={() => setModuleSearch('')}
-                      aria-label="Clear filter"
-                      className="focus-ring absolute right-1 top-1/2 inline-flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded text-fg-3 hover:text-fg"
-                    >
-                      <X size={14} />
-                    </button>
-                  )}
-                </div>
-
-              </div>
-            </div>
-
-            {/* Findings strip: share of each status in this module */}
-            {strip.length > 0 && activeItems.length > 0 && (
-              <div className="flex flex-col sm:flex-row sm:items-center gap-3">
-                <div className="flex h-1.5 w-full sm:flex-1 overflow-hidden rounded-full bg-ink-800 gap-px" aria-hidden="true">
-                  {strip.map((part) => (
-                    <div
-                      key={part.key}
-                      className={STATUS_DOT_CLASS[part.key]}
-                      style={{ width: `${(part.count / activeItems.length) * 100}%` }}
-                    />
-                  ))}
-                </div>
-                <ul className="flex items-center gap-4 text-xs text-fg-2">
-                  {strip.map((part) => (
-                    <li key={part.key} className="inline-flex items-center gap-2">
-                      <StatusDot status={part.key} />
-                      {SUMMARY_LABEL[part.key]}
-                      <span className="font-mono text-fg tabular-nums">{part.count}</span>
-                    </li>
-                  ))}
-                </ul>
-              </div>
+    <section className="card overflow-hidden" aria-label={`${moduleName} results`}>
+      <div className="border-b border-white/[0.08] px-5 py-4 space-y-3">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+          <p className="font-mono text-xs text-fg-3 tabular-nums">{plural(items.length, 'result')}</p>
+          <div className="relative w-full md:w-52">
+            <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-fg-3" aria-hidden="true" />
+            <input
+              type="text"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Filter"
+              aria-label="Filter table"
+              className="input-field h-10 sm:h-8 py-0 pl-8 pr-8"
+            />
+            {query && (
+              <button
+                type="button"
+                onClick={() => setQuery('')}
+                aria-label="Clear filter"
+                className="focus-ring absolute right-1 top-1/2 inline-flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded text-fg-3 hover:text-fg"
+              >
+                <X size={14} aria-hidden="true" />
+              </button>
             )}
           </div>
+        </div>
 
-          <div className="overflow-x-auto">
-            <table className="w-full text-[13px] text-left">
-              <thead className="bg-ink-950 border-b border-white/[0.08] text-xs text-fg-3">
-                <tr>
-                  {activeColumns.map((column, index) => {
-                    const isSorted = activeSortState?.key === column.key
-                    return (
-                      <th
-                        key={`${activeModuleName}-head-${index}`}
-                        className={`px-4 py-2 font-normal ${(column.className || '').replace(/\bfont-mono\b/g, '')} ${
-                          isStickyColumn(column, index) ? 'sticky left-0 z-10 bg-ink-950' : ''
-                        }`}
-                        aria-sort={isSorted ? (activeSortState.direction === 'asc' ? 'ascending' : 'descending') : undefined}
-                      >
-                        {column.sortable ? (
-                          <button
-                            type="button"
-                            onClick={() => toggleSort(column)}
-                            className={`focus-ring group inline-flex items-center gap-1 rounded transition-colors duration-150 ease-out hover:text-fg ${
-                              isSorted ? 'text-fg' : ''
-                            }`}
-                          >
-                            <span>{column.header}</span>
-                            {isSorted ? (
-                              activeSortState.direction === 'asc' ? (
-                                <ChevronUp size={14} aria-hidden="true" />
-                              ) : (
-                                <ChevronDown size={14} aria-hidden="true" />
-                              )
-                            ) : (
-                              <ChevronsUpDown size={14} className="opacity-0 group-hover:opacity-100 transition-opacity" aria-hidden="true" />
-                            )}
-                          </button>
-                        ) : (
-                          column.header
-                        )}
-                      </th>
-                    )
-                  })}
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-white/[0.06]">
-                {sortedRows.length > 0 ? (
-                  sortedRows.map((row, index) => {
-                    return (
-                      <tr
-                        key={row.originalIndex}
-                        className="align-top transition-colors duration-150 ease-out hover:bg-white/[0.02]"
-                      >
-                        {activeColumns.map((column, columnIndex) => (
-                          <td
-                            key={`${activeModuleName}-row-${index}-col-${columnIndex}`}
-                            className={`px-4 py-3 ${column.className || ''} ${
-                              isStickyColumn(column, columnIndex) ? 'sticky left-0 z-10 bg-ink-850' : ''
-                            }`}
-                          >
-                            {column.render(row.item, row.originalIndex)}
-                          </td>
-                        ))}
-                      </tr>
-                    )
-                  })
-                ) : (
-                  <tr>
-                    <td colSpan={activeColumns.length} className="p-8 text-center text-fg-3">
-                      {moduleSearch ? 'No rows match the filter' : 'No data for this module'}
-                    </td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
+        {/* Findings strip: share of each status in this module */}
+        {strip.length > 0 && (
+          <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+            <div className="flex h-1.5 w-full sm:flex-1 overflow-hidden rounded-full bg-ink-800 gap-px" aria-hidden="true">
+              {strip.map((part) => (
+                <div
+                  key={part.key}
+                  className={STATUS_DOT_CLASS[part.key]}
+                  style={{ width: `${(part.count / items.length) * 100}%` }}
+                />
+              ))}
+            </div>
+            <ul className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-fg-2">
+              {strip.map((part) => (
+                <li key={part.key} className="inline-flex items-center gap-2">
+                  <StatusDot status={part.key} />
+                  {SUMMARY_LABEL[part.key]}
+                  <span className="font-mono text-fg tabular-nums">{part.count}</span>
+                </li>
+              ))}
+            </ul>
           </div>
-        </section>
-      )}
-    </div>
+        )}
+      </div>
+
+      <div className="overflow-x-auto">
+        <table className="w-full text-[13px] text-left">
+          <thead className="bg-ink-950 border-b border-white/[0.08] text-xs text-fg-3">
+            <tr>
+              {columns.map((column, index) => {
+                const isSorted = sortState?.key === column.key
+                return (
+                  <th
+                    key={column.key}
+                    className={`px-4 py-2 font-normal ${(column.className || '').replace(/\bfont-mono\b/g, '')} ${
+                      isStickyColumn(column, index) ? 'sticky left-0 z-10 bg-ink-950' : ''
+                    }`}
+                    aria-sort={isSorted ? (sortState.direction === 'asc' ? 'ascending' : 'descending') : undefined}
+                  >
+                    {column.sortable ? (
+                      <button
+                        type="button"
+                        onClick={() => toggleSort(column)}
+                        className={`focus-ring group inline-flex items-center gap-1 rounded transition-colors duration-150 ease-out hover:text-fg ${
+                          isSorted ? 'text-fg' : ''
+                        }`}
+                      >
+                        <span>{column.header}</span>
+                        {isSorted ? (
+                          sortState.direction === 'asc' ? (
+                            <ChevronUp size={14} aria-hidden="true" />
+                          ) : (
+                            <ChevronDown size={14} aria-hidden="true" />
+                          )
+                        ) : (
+                          <ChevronsUpDown size={14} className="opacity-0 group-hover:opacity-100 transition-opacity" aria-hidden="true" />
+                        )}
+                      </button>
+                    ) : (
+                      column.header
+                    )}
+                  </th>
+                )
+              })}
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-white/[0.06]">
+            {sortedRows.length > 0 ? (
+              sortedRows.map((row) => (
+                <tr key={row.originalIndex} className="align-top transition-colors duration-150 ease-out hover:bg-white/[0.02]">
+                  {columns.map((column, columnIndex) => (
+                    <td
+                      key={column.key}
+                      className={`px-4 py-3 ${column.className || ''} ${
+                        isStickyColumn(column, columnIndex) ? 'sticky left-0 z-10 bg-ink-850' : ''
+                      }`}
+                    >
+                      {column.render(row.item, row.originalIndex)}
+                    </td>
+                  ))}
+                </tr>
+              ))
+            ) : (
+              <tr>
+                <td colSpan={columns.length} className="p-8 text-center text-fg-3">
+                  {query ? 'No rows match the filter' : 'No results for this module yet'}
+                </td>
+              </tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+    </section>
   )
 })

@@ -1,34 +1,15 @@
-import { useState, useEffect } from 'react'
-import {
-  AlertTriangle,
-  Loader2,
-  RotateCcw,
-  Shield,
-} from 'lucide-react'
+import { useState, useEffect, useRef, useCallback } from 'react'
+import { AlertTriangle, Loader2, Menu, Shield } from 'lucide-react'
 import { ApiError, scanApi } from './api/client'
 import { ScanForm } from './components/ScanForm'
-import { ProgressBar } from './components/ProgressBar'
-import { ResultsTable } from './components/ResultsTable'
+import { ModuleTable } from './components/ModuleTable'
+import { IssueView } from './components/IssueView'
+import { Sidebar, moduleView, type ResultsView } from './components/Sidebar'
 import { StatusDot } from './components/StatusDot'
 import { TargetOverview } from './components/TargetOverview'
-import { PrintReport } from './components/PrintReport'
-import { rovingKeyDown } from './utils/roving'
+import { sortModuleNames } from './utils/findings'
+import { SCAN_STATUS_LABEL, isScanActive, isScanFinished } from './utils/scanStatus'
 import type { ScanStatusResponse } from './types'
-
-type ResultsView = 'target' | 'module'
-
-const RESULTS_VIEWS: { id: ResultsView; label: string }[] = [
-  { id: 'target', label: 'By target' },
-  { id: 'module', label: 'By module' },
-]
-
-const STATUS_TITLE: Record<ScanStatusResponse['status'], string> = {
-  pending: 'Queued',
-  running: 'Scanning',
-  done: 'Done',
-  partial: 'Partially done',
-  failed: 'Failed',
-}
 
 function App() {
   const [scanId, setScanId] = useState<string | null>(null)
@@ -36,27 +17,42 @@ function App() {
   const [isLoading, setIsLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [connectionLost, setConnectionLost] = useState(false)
-  const [resultsView, setResultsView] = useState<ResultsView>('target')
+  // After a scan, results open by target, as they always have
+  const [view, setView] = useState<ResultsView>('target')
+  const [menuOpen, setMenuOpen] = useState(false)
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
+  // Wall-clock start and end of the scan, for the elapsed time in the sidebar
+  const [startedAt, setStartedAt] = useState<number | null>(null)
+  const [finishedAt, setFinishedAt] = useState<number | null>(null)
 
-  const isScanning = scanStatus?.status === 'running' || scanStatus?.status === 'pending'
-  const isFinished = scanStatus?.status === 'done' || scanStatus?.status === 'partial' || scanStatus?.status === 'failed'
+  const menuButtonRef = useRef<HTMLButtonElement>(null)
+  const viewHeadingRef = useRef<HTMLHeadingElement>(null)
+  const focusHeadingNext = useRef(false)
+
+  const isScanning = isScanActive(scanStatus?.status)
+  const isFinished = isScanFinished(scanStatus?.status)
 
   // Long scans run in a background tab: show progress and the outcome in the tab title
   useEffect(() => {
     const base = 'SecVal'
     if (!scanStatus) {
       document.title = base
-    } else if (scanStatus.status === 'pending' || scanStatus.status === 'running') {
+    } else if (isScanActive(scanStatus.status)) {
       document.title = `${Math.round(scanStatus.progress.percent)}% · ${base}`
     } else {
-      document.title = `${STATUS_TITLE[scanStatus.status]} · ${base}`
+      document.title = `${SCAN_STATUS_LABEL[scanStatus.status]} · ${base}`
     }
   }, [scanStatus])
+
+  // The clock stops once, when the scan first reports a final state
+  useEffect(() => {
+    if (isFinished && startedAt && !finishedAt) setFinishedAt(Date.now())
+  }, [isFinished, startedAt, finishedAt])
 
   // Poll scan status. Each request is scheduled only after the previous one
   // settles, and anything that resolves after cleanup is ignored. Polls ask
   // for progress only; full results are fetched when another module has
-  // finished (so the table still fills in live) and once at the end.
+  // finished (so the views still fill in live) and once at the end.
   useEffect(() => {
     if (!scanId) return
 
@@ -68,7 +64,7 @@ function App() {
       try {
         let status = await scanApi.getScanStatus(scanId, { includeResults: false })
         if (cancelled) return
-        const finished = status.status === 'done' || status.status === 'partial' || status.status === 'failed'
+        const finished = isScanFinished(status.status)
         const progressKey = `${status.progress.completedBatches}:${status.progress.completedModules}`
         if (finished || progressKey !== resultsAt) {
           status = await scanApi.getScanStatus(scanId, { includeResults: true })
@@ -103,6 +99,32 @@ function App() {
     }
   }, [scanId])
 
+  // A view picked in the sidebar moves focus to its heading, so keyboard and
+  // screen-reader users land on what they asked for
+  useEffect(() => {
+    if (!focusHeadingNext.current) return
+    focusHeadingNext.current = false
+    viewHeadingRef.current?.focus()
+  })
+
+  const closeMenu = useCallback(() => {
+    setMenuOpen(false)
+    menuButtonRef.current?.focus()
+  }, [])
+
+  const handleSelectView = (next: ResultsView) => {
+    setView(next)
+    setMenuOpen(false)
+    focusHeadingNext.current = true
+  }
+
+  const handleJump = (id: string) => {
+    setMenuOpen(false)
+    const target = document.getElementById(id)
+    target?.scrollIntoView({ block: 'start' })
+    target?.focus()
+  }
+
   const handleStartScan = async (targets: string[], modules: string[]) => {
     try {
       setIsLoading(true)
@@ -118,6 +140,9 @@ function App() {
       })
 
       setScanId(response.scanId)
+      setView('target')
+      setStartedAt(Date.now())
+      setFinishedAt(null)
       setScanStatus({
         scanId: response.scanId,
         status: response.status,
@@ -161,165 +186,178 @@ function App() {
     setScanId(null)
     setScanStatus(null)
     setError(null)
+    setView('target')
+    setStartedAt(null)
+    setFinishedAt(null)
+    setMenuOpen(false)
   }
 
-  const hasResults = Boolean(scanStatus?.results && Object.keys(scanStatus.results).length > 0)
+  const results = scanStatus?.results ?? null
+  const hasResults = Boolean(results && Object.keys(results).length > 0)
+  const modules = scanStatus ? sortModuleNames(scanStatus.modules) : []
+  // One module: no view switch, the page is that module's table
+  const activeView: ResultsView = modules.length === 1 ? moduleView(modules[0]) : view
+  const activeModule = activeView.startsWith('module:') ? activeView.slice('module:'.length) : null
+  const viewTitle = activeModule ?? (activeView === 'issue' ? 'By issue' : 'By target')
+  const percent = Math.round(Math.min(100, Math.max(0, scanStatus?.progress.percent ?? 0)))
 
   return (
-    <div className="min-h-screen flex flex-col bg-ink-900 text-fg font-sans print:bg-white print:text-black">
-      <header className="h-14 border-b border-white/[0.08] bg-ink-900 sticky top-0 z-50 no-print">
-        <div className="max-w-[96rem] mx-auto h-full px-4 sm:px-8 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3 min-w-0">
-            <Shield size={18} className="text-fg-2 shrink-0" aria-hidden="true" />
-            <h1 className="text-base font-medium text-fg">SecVal</h1>
-          </div>
+    <div className="min-h-screen bg-ink-900 text-fg font-sans md:flex">
+      <Sidebar
+        scan={scanStatus}
+        view={activeView}
+        onSelectView={handleSelectView}
+        onNewScan={handleResetScan}
+        onJump={handleJump}
+        connectionLost={connectionLost}
+        startedAt={startedAt}
+        finishedAt={finishedAt}
+        open={menuOpen}
+        onClose={closeMenu}
+        collapsed={sidebarCollapsed}
+        onToggleCollapsed={() => setSidebarCollapsed((value) => !value)}
+      />
+      {/* Tap-outside to close; keyboard users have Escape and the Close menu button */}
+      {menuOpen && <div className="fixed inset-0 z-30 bg-black/60 md:hidden" onClick={closeMenu} aria-hidden="true" />}
 
-          <div className="flex items-center gap-2 no-print">
-            {/* The one place to start over; while a scan runs it also stops it (after a confirm) */}
-            {(isFinished || isScanning) && (
-              <button
-                type="button"
-                onClick={handleResetScan}
-                className="btn-secondary"
-                title={isScanning ? 'Stop this scan and start a new one' : 'Start a new scan'}
-              >
-                <RotateCcw size={16} className="text-fg-2" aria-hidden="true" />
-                <span className="hidden sm:inline">New scan</span>
-              </button>
+      <div className="flex min-w-0 flex-1 flex-col">
+        {/* Phones: menu button, name and a slim "this scan" bar */}
+        <header className="sticky top-0 z-20 border-b border-white/[0.08] bg-ink-900 md:hidden">
+          <div className="flex h-14 items-center gap-3 px-4">
+            <button
+              ref={menuButtonRef}
+              type="button"
+              onClick={() => setMenuOpen(true)}
+              aria-label="Open menu"
+              aria-expanded={menuOpen}
+              aria-controls="scan-sidebar"
+              className="focus-ring -ml-2 inline-flex h-10 w-10 items-center justify-center rounded-md text-fg-2 hover:text-fg"
+            >
+              <Menu size={18} aria-hidden="true" />
+            </button>
+            <Shield size={16} className="shrink-0 text-fg-2" aria-hidden="true" />
+            <span className="text-base font-medium text-fg">SecVal</span>
+            {scanStatus && (
+              <span className="ml-auto inline-flex items-center gap-2 text-xs text-fg-2" aria-hidden="true">
+                <StatusDot status={scanStatus.status} />
+                {/* The narrowest phones keep the dot and percentage only */}
+                <span className="hidden min-[360px]:inline">{SCAN_STATUS_LABEL[scanStatus.status]}</span>
+                <span className="font-mono tabular-nums text-fg">{percent}%</span>
+              </span>
             )}
           </div>
-        </div>
-      </header>
-
-      <main className="flex-1 max-w-[96rem] mx-auto px-4 sm:px-8 py-8 w-full space-y-6">
-        {error && (
-          <div role="alert" className="card px-4 py-3 flex items-start gap-3 text-[13px]">
-            <AlertTriangle size={16} className="text-sev-insecure shrink-0 mt-0.5" aria-hidden="true" />
-            <div className="space-y-0.5">
-              <p className="font-medium text-fg">Error</p>
-              <p className="text-fg-2">{error}</p>
+          {scanStatus && isScanning && (
+            <div className="h-0.5 bg-ink-800" aria-hidden="true">
+              <div className="h-full origin-left bg-accent transition-transform duration-300 ease-out motion-reduce:transition-none" style={{ transform: `scaleX(${percent / 100})` }} />
             </div>
-          </div>
-        )}
+          )}
+        </header>
 
-        {connectionLost && (
-          <div role="status" className="card px-4 py-3 flex items-center gap-3 text-[13px] text-fg-2">
-            <Loader2 size={14} className="animate-spin text-sev-warning shrink-0" aria-hidden="true" />
-            Lost connection to the server, retrying
-          </div>
-        )}
+        <main className="mx-auto w-full max-w-[96rem] flex-1 space-y-6 px-4 py-8 sm:px-8">
+          {/* Announced when it changes, so screen-reader users hear the scan finish */}
+          <p className="sr-only" role="status" aria-live="polite">
+            {scanStatus ? `Scan ${SCAN_STATUS_LABEL[scanStatus.status].toLowerCase()}` : ''}
+          </p>
 
-        <section className="no-print">
-          <ScanForm
-            onSubmit={handleStartScan}
-            isLoading={isLoading}
-            isScanning={isScanning}
-            hasResults={hasResults}
-            scanTargets={scanStatus?.targets}
-            scanModuleCount={scanStatus?.modules.length}
-          />
-        </section>
+          {error && (
+            <div role="alert" className="card px-4 py-3 flex items-start gap-3 text-[13px]">
+              <AlertTriangle size={16} className="text-sev-insecure shrink-0 mt-0.5" aria-hidden="true" />
+              <div className="space-y-0.5">
+                <p className="font-medium text-fg">Error</p>
+                <p className="text-fg-2">{error}</p>
+              </div>
+            </div>
+          )}
 
-        {scanStatus && (
-          <section className="no-print">
-            <ProgressBar
-              progress={scanStatus.progress}
-              status={scanStatus.status}
-              scanId={scanStatus.scanId}
+          {connectionLost && (
+            <div role="status" className="card px-4 py-3 flex items-center gap-3 text-[13px] text-fg-2">
+              <Loader2 size={14} className="animate-spin text-sev-warning shrink-0 motion-reduce:animate-none" aria-hidden="true" />
+              Lost connection to the server, retrying
+            </div>
+          )}
+
+          <section>
+            <ScanForm
+              onSubmit={handleStartScan}
+              isLoading={isLoading}
+              isScanning={isScanning}
+              hasResults={hasResults}
+              scanTargets={scanStatus?.targets}
+              scanModuleCount={scanStatus?.modules.length}
             />
           </section>
-        )}
 
-        {hasResults && scanStatus?.results && (
-          <>
-            <section className="space-y-4 pt-2 print:hidden">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <h2 className="text-lg font-medium text-fg">Results</h2>
-                <div className="inline-flex rounded-lg border border-white/[0.08] bg-ink-950 p-0.5" role="tablist" aria-label="Results view">
-                  {RESULTS_VIEWS.map((view, index) => {
-                    const isActive = resultsView === view.id
-                    return (
-                      <button
-                        key={view.id}
-                        id={`results-view-${view.id}`}
-                        type="button"
-                        role="tab"
-                        aria-selected={isActive}
-                        aria-controls="results-view-panel"
-                        tabIndex={isActive ? 0 : -1}
-                        onClick={() => setResultsView(view.id)}
-                        onKeyDown={(event) => rovingKeyDown(event, RESULTS_VIEWS, index, (item) => setResultsView(item.id))}
-                        className={`focus-ring h-9 sm:h-7 rounded-md px-3 text-[13px] transition-colors duration-150 ease-out ${
-                          isActive ? 'bg-ink-800 text-fg' : 'text-fg-2 hover:text-fg'
-                        }`}
-                      >
-                        {view.label}
-                      </button>
-                    )
-                  })}
+          {scanStatus && (
+            <section aria-labelledby="view-heading" className="space-y-4">
+              <h2 id="view-heading" ref={viewHeadingRef} tabIndex={-1} className="focus-ring rounded text-lg font-medium text-fg">
+                {viewTitle}
+              </h2>
+              {!hasResults || !results ? (
+                <div className="card flex items-center justify-center gap-3 p-8 text-[13px] text-fg-2">
+                  {isScanning ? (
+                    <>
+                      <Loader2 size={14} className="animate-spin text-accent motion-reduce:animate-none" aria-hidden="true" />
+                      Results appear here as each module finishes
+                    </>
+                  ) : (
+                    'This scan has no results.'
+                  )}
                 </div>
-              </div>
-              <div id="results-view-panel" role="tabpanel" aria-labelledby={`results-view-${resultsView}`}>
-                {resultsView === 'target' ? (
-                  <TargetOverview results={scanStatus.results} />
-                ) : (
-                  <ResultsTable results={scanStatus.results} />
-                )}
-              </div>
+              ) : activeModule ? (
+                <ModuleTable key={activeModule} moduleName={activeModule} items={results[activeModule] ?? []} />
+              ) : activeView === 'issue' ? (
+                <IssueView results={results} />
+              ) : (
+                <TargetOverview results={results} />
+              )}
             </section>
-            <PrintReport results={scanStatus.results} scanId={scanStatus.scanId} />
-          </>
-        )}
+          )}
 
-        {scanStatus && (scanStatus.skippedTargets.length > 0 || scanStatus.errors.length > 0) && (
-          <section className="grid gap-4 lg:grid-cols-2 no-print">
-            {/* Targets dropped before scanning: invalid input, blocked network, or no open port */}
-            {scanStatus.skippedTargets.length > 0 && (
-              <IssueList
-                title="Skipped targets"
-                count={scanStatus.skippedTargets.length}
-                items={[...scanStatus.skippedTargets]
-                  // Same reasons sit together, so one fix covers a block of lines
-                  .sort((a, b) => a.reason.localeCompare(b.reason))
-                  .map((item) => ({ label: `${item.target}:`, text: item.reason, mono: true }))}
-              />
-            )}
+          {scanStatus && (scanStatus.skippedTargets.length > 0 || scanStatus.errors.length > 0) && (
+            <section className="grid gap-4 lg:grid-cols-2">
+              {/* Targets dropped before scanning: invalid input, blocked network, or no open port */}
+              {scanStatus.skippedTargets.length > 0 && (
+                <IssueList
+                  id="skipped-targets"
+                  title="Skipped targets"
+                  count={scanStatus.skippedTargets.length}
+                  items={[...scanStatus.skippedTargets]
+                    // Same reasons sit together, so one fix covers a block of lines
+                    .sort((a, b) => a.reason.localeCompare(b.reason))
+                    .map((item) => ({ label: `${item.target}:`, text: item.reason, mono: true }))}
+                />
+              )}
 
-            {/* Modules that crashed or timed out */}
-            {scanStatus.errors.length > 0 && (
-              <IssueList
-                title="Modules with problems"
-                count={scanStatus.errors.length}
-                tone="warning"
-                items={scanStatus.errors.map((err) => ({ label: `${err.module}:`, text: err.message }))}
-              />
-            )}
-          </section>
-        )}
-      </main>
-
-      <footer className="border-t border-white/[0.08] py-6 no-print">
-        <div className="max-w-[96rem] mx-auto px-4 sm:px-8 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-fg-3">
-          <div>
-            SecVal <span className="font-mono">v0.1.0</span>
-          </div>
-        </div>
-      </footer>
+              {/* Modules that crashed or timed out */}
+              {scanStatus.errors.length > 0 && (
+                <IssueList
+                  id="module-errors"
+                  title="Modules with problems"
+                  count={scanStatus.errors.length}
+                  tone="warning"
+                  items={scanStatus.errors.map((err) => ({ label: `${err.module}:`, text: err.message }))}
+                />
+              )}
+            </section>
+          )}
+        </main>
+      </div>
     </div>
   )
 }
 
 interface IssueListProps {
+  id: string
   title: string
   count: number
   tone?: 'neutral' | 'warning'
   items: { label: string; text: string; mono?: boolean }[]
 }
 
-function IssueList({ title, count, tone = 'neutral', items }: IssueListProps) {
+function IssueList({ id, title, count, tone = 'neutral', items }: IssueListProps) {
   return (
     <div className="card p-5 space-y-3">
-      <h3 className="flex items-center gap-2 text-sm font-medium text-fg">
+      <h3 id={id} tabIndex={-1} className="focus-ring flex scroll-mt-20 items-center gap-2 rounded text-sm font-medium text-fg">
         <StatusDot status={tone === 'warning' ? 'warning' : 'error'} />
         {title}
         <span className="font-mono text-xs text-fg-3 tabular-nums">{count}</span>

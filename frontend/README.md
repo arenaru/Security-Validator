@@ -43,8 +43,10 @@ frontend/
 ├── src/
 │   ├── components/
 │   │   ├── ScanForm.tsx           # Form for creating scans
-│   │   ├── ProgressBar.tsx        # Progress indicator
-│   │   └── ResultsTable.tsx       # Detailed results
+│   │   ├── Sidebar.tsx            # Current scan status, views and modules (nothing is stored)
+│   │   ├── TargetOverview.tsx     # By target: hosts beside their findings
+│   │   ├── IssueView.tsx          # By issue: problems grouped by severity
+│   │   └── ModuleTable.tsx        # One module's sortable results table
 │   ├── api/
 │   │   └── client.ts              # Axios client
 │   ├── types/
@@ -65,7 +67,6 @@ Frontend communicates with backend API at `/api`:
 - `POST /api/scans` - Create scan
 - `GET /api/scans/{scanId}` - Get status (polled every 1s)
 - `GET /api/scans/{scanId}/summary` - Get summary
-- `GET /api/scans/{scanId}/report.xlsx` - Download report
 
 Vite proxy in `vite.config.ts` forwards `/api/*` requests to `http://localhost:8000`.
 

@@ -1,5 +1,5 @@
 import { memo, useMemo, useState } from 'react'
-import { ChevronRight, Search, X } from 'lucide-react'
+import { ChevronDown, Search, X } from 'lucide-react'
 import type { ModuleResult } from '../types'
 import { SEVERITY_LABEL, detailOf, summarizeTargets, type TargetSummary } from '../utils/findings'
 import { plural } from '../utils/plural'
@@ -9,90 +9,95 @@ interface TargetOverviewProps {
   results: Record<string, ModuleResult[]>
 }
 
-function CountCell({ value, tone }: { value: number; tone: string }) {
-  return (
-    <td className="px-4 py-3 font-mono tabular-nums text-right">
-      <span className={value > 0 ? tone : 'text-fg-3'}>{value}</span>
-    </td>
-  )
+/** "1 insecure · 2 warnings · 11 checks passed" */
+function summaryLine(summary: TargetSummary): string {
+  const parts: string[] = []
+  if (summary.counts.insecure) parts.push(`${summary.counts.insecure} insecure`)
+  if (summary.counts.warning) parts.push(plural(summary.counts.warning, 'warning'))
+  if (summary.counts.error) parts.push(plural(summary.counts.error, 'error'))
+  if (summary.counts.secure) parts.push(`${plural(summary.counts.secure, 'check')} passed`)
+  return parts.join(' · ') || 'Informational results only'
 }
 
-function TargetRow({ summary }: { summary: TargetSummary }) {
-  const [open, setOpen] = useState(false)
-  const panelId = `findings-${summary.host}`
-  // Passing checks are noise in the expanded list; show problems, then facts
-  const shown = summary.findings.filter((finding) => finding.item.status !== 'secure')
-  const passing = summary.findings.length - shown.length
+/** The selected host's findings: problems first, passing checks behind a toggle. */
+function HostDetail({ summary }: { summary: TargetSummary }) {
+  const [showPassed, setShowPassed] = useState(false)
+  const problems = summary.findings.filter((finding) => finding.item.status !== 'secure')
+  const passed = summary.findings.filter((finding) => finding.item.status === 'secure')
+  const passedId = `passed-${summary.host}`
+
+  const renderFinding = ({ module, item }: TargetSummary['findings'][number], index: number) => (
+    <li key={`${module}-${index}`} className="rounded-lg border border-white/[0.08] bg-ink-950 px-3.5 py-2.5">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        <span className="inline-flex items-center gap-2 text-[13px] font-medium text-fg">
+          <StatusDot status={item.status} />
+          {module}
+        </span>
+        <span className="ml-auto text-xs text-fg-2">{SEVERITY_LABEL[item.status]}</span>
+      </div>
+      <p className="mt-1 pl-3.5 text-xs text-fg-2 break-words">{detailOf(item)}</p>
+    </li>
+  )
 
   return (
-    <>
-      <tr className="align-middle transition-colors duration-150 ease-out hover:bg-white/[0.02]">
-        <td className="px-4 py-2">
+    <section aria-label={summary.host} className="min-w-0 space-y-4 p-5">
+      <div>
+        <h3 className="flex items-center gap-2 font-mono text-[15px] text-fg break-all">
+          <StatusDot status={summary.verdict} />
+          {summary.host}
+        </h3>
+        <p className="mt-1 text-xs text-fg-2">{summaryLine(summary)}</p>
+      </div>
+
+      {problems.length > 0 ? (
+        <ul className="space-y-2">{problems.map(renderFinding)}</ul>
+      ) : (
+        <p className="text-[13px] text-fg-2">No problems found.</p>
+      )}
+
+      {passed.length > 0 && (
+        <div>
           <button
             type="button"
-            onClick={() => setOpen((value) => !value)}
-            aria-expanded={open}
-            aria-controls={panelId}
-            className="focus-ring inline-flex min-h-8 items-center gap-2 rounded text-left font-mono text-[13px] text-fg"
+            onClick={() => setShowPassed((value) => !value)}
+            aria-expanded={showPassed}
+            aria-controls={passedId}
+            className="btn-link -ml-2"
           >
-            <ChevronRight
+            <ChevronDown
               size={14}
-              className={`shrink-0 text-fg-3 transition-transform duration-150 ease-out ${open ? 'rotate-90' : ''}`}
+              className={`transition-transform duration-150 ease-out motion-reduce:transition-none ${showPassed ? 'rotate-180' : ''}`}
               aria-hidden="true"
             />
-            <span className="break-all">{summary.host}</span>
+            {showPassed ? 'Hide' : 'Show'} {plural(passed.length, 'passed check')}
           </button>
-        </td>
-        <td className="px-4 py-3">
-          <span className="inline-flex items-center gap-2 whitespace-nowrap text-fg">
-            <StatusDot status={summary.verdict} />
-            {SEVERITY_LABEL[summary.verdict]}
-          </span>
-        </td>
-        <CountCell value={summary.counts.insecure} tone="text-sev-insecure" />
-        <CountCell value={summary.counts.warning} tone="text-sev-warning" />
-        <CountCell value={summary.counts.error} tone="text-fg" />
-      </tr>
-      {open && (
-        <tr id={panelId} className="bg-ink-950">
-          <td colSpan={5} className="px-4 pb-4 pt-1">
-            {shown.length > 0 ? (
-              <ul className="divide-y divide-white/[0.06] rounded-lg border border-white/[0.08]">
-                {shown.map(({ module, item }, index) => (
-                  <li key={`${module}-${index}`} className="grid gap-1 px-3 py-2 text-xs sm:grid-cols-[200px_100px_1fr] sm:gap-3">
-                    <span className="font-medium text-fg">{module}</span>
-                    <span className="inline-flex items-center gap-2 text-fg">
-                      <StatusDot status={item.status} />
-                      {SEVERITY_LABEL[item.status]}
-                    </span>
-                    <span className="break-words text-fg-2">{detailOf(item)}</span>
-                  </li>
-                ))}
-              </ul>
-            ) : (
-              <p className="text-xs text-fg-2">No problems found.</p>
-            )}
-            {passing > 0 && <p className="mt-2 text-xs text-fg-3">{plural(passing, 'check')} passed</p>}
-          </td>
-        </tr>
+          {showPassed && (
+            <ul id={passedId} className="mt-2 space-y-2">
+              {passed.map(renderFinding)}
+            </ul>
+          )}
+        </div>
       )}
-    </>
+    </section>
   )
 }
 
-/** One row per host with its worst finding: answers "which hosts need attention" without opening every module. */
+/** Hosts on the left, the selected host's findings on the right; stacked on phones. */
 export const TargetOverview = memo(function TargetOverview({ results }: TargetOverviewProps) {
   const [query, setQuery] = useState('')
+  const [selectedHost, setSelectedHost] = useState<string | null>(null)
   const summaries = useMemo(() => summarizeTargets(results), [results])
   const visible = useMemo(() => {
     const needle = query.trim().toLowerCase()
     return needle ? summaries.filter((summary) => summary.host.includes(needle)) : summaries
   }, [summaries, query])
 
+  // The worst host is open by default, and a filter that hides the selection falls back to the first match
+  const active = visible.find((summary) => summary.host === selectedHost) ?? visible[0]
   const needAttention = summaries.filter((summary) => summary.verdict === 'insecure' || summary.verdict === 'warning').length
 
   return (
-    <section className="card overflow-hidden" aria-label="Findings by target">
+    <div className="card overflow-hidden">
       <div className="flex flex-col gap-3 border-b border-white/[0.08] px-5 py-4 md:flex-row md:items-center md:justify-between">
         <h3 className="flex items-baseline gap-3 text-base font-medium text-fg">
           {plural(summaries.length, 'target')}
@@ -116,36 +121,47 @@ export const TargetOverview = memo(function TargetOverview({ results }: TargetOv
               aria-label="Clear filter"
               className="focus-ring absolute right-1 top-1/2 inline-flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded text-fg-3 hover:text-fg"
             >
-              <X size={14} />
+              <X size={14} aria-hidden="true" />
             </button>
           )}
         </div>
       </div>
 
-      <div className="overflow-x-auto">
-        <table className="w-full text-left text-[13px]">
-          <thead className="border-b border-white/[0.08] bg-ink-950 text-xs text-fg-3">
-            <tr>
-              <th className="px-4 py-2 font-normal">Target</th>
-              <th className="px-4 py-2 font-normal">Verdict</th>
-              <th className="px-4 py-2 text-right font-normal">Insecure</th>
-              <th className="px-4 py-2 text-right font-normal">Warnings</th>
-              <th className="px-4 py-2 text-right font-normal">Errors</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-white/[0.06]">
-            {visible.length > 0 ? (
-              visible.map((summary) => <TargetRow key={summary.host} summary={summary} />)
-            ) : (
-              <tr>
-                <td colSpan={5} className="p-8 text-center text-fg-3">
-                  {query ? 'No targets match the filter' : 'No results yet'}
-                </td>
-              </tr>
-            )}
-          </tbody>
-        </table>
+      <div className="grid md:grid-cols-[minmax(14rem,20rem)_1fr]">
+        <ul
+          aria-label="Targets"
+          className="max-h-[45vh] overflow-y-auto border-b border-white/[0.08] md:max-h-[70vh] md:border-b-0 md:border-r"
+        >
+          {visible.length > 0 ? (
+            visible.map((summary) => {
+              const isActive = summary === active
+              return (
+                <li key={summary.host} className="border-b border-white/[0.06] last:border-b-0">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedHost(summary.host)}
+                    aria-current={isActive || undefined}
+                    className={`focus-ring grid w-full grid-cols-[auto_1fr_auto] items-center gap-2.5 px-4 py-2.5 text-left transition-colors duration-150 ease-out ${
+                      isActive ? 'bg-ink-800 shadow-[inset_2px_0_0_theme(colors.accent.DEFAULT)]' : 'hover:bg-white/[0.02]'
+                    }`}
+                  >
+                    <StatusDot status={summary.verdict} />
+                    <span className="font-mono text-[13px] text-fg break-all">{summary.host}</span>
+                    <span className="text-xs text-fg-2">{SEVERITY_LABEL[summary.verdict]}</span>
+                  </button>
+                </li>
+              )
+            })
+          ) : (
+            <li className="p-6 text-center text-[13px] text-fg-3">
+              {query ? 'No targets match the filter' : 'No results yet'}
+            </li>
+          )}
+        </ul>
+
+        {/* Keyed by host so "show passed checks" starts closed for each host */}
+        {active && <HostDetail key={active.host} summary={active} />}
       </div>
-    </section>
+    </div>
   )
 })

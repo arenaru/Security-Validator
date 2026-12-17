@@ -38,7 +38,7 @@ def cek_ssl_expiry(domain, port=443, warning_days=30):
     result = {
         "URL": f"https://{domain}",
         "Status": "Error",
-        "Sisa Hari": "-",
+        "Days Left": "-",
         "Expired Date": "-",
         "Detail": "-",
         "vuln_name": None,
@@ -62,7 +62,7 @@ def cek_ssl_expiry(domain, port=443, warning_days=30):
 
     expiry = _expiry(outcome.cert) if outcome.cert else None
     if expiry:
-        result["Expired Date"], result["Sisa Hari"] = expiry
+        result["Expired Date"], result["Days Left"] = expiry
 
     if outcome.verify_code is not None:
         if outcome.hostname_mismatch:
