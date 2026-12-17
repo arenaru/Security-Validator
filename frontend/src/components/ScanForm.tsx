@@ -107,6 +107,9 @@ interface ScanFormProps {
   isLoading: boolean
   isScanning?: boolean
   hasResults?: boolean
+  // What the server accepted for the current scan (after dedupe and validation)
+  scanTargets?: string[]
+  scanModuleCount?: number
   onResetScan?: () => void
 }
 
@@ -115,6 +118,8 @@ export function ScanForm({
   isLoading,
   isScanning = false,
   hasResults = false,
+  scanTargets,
+  scanModuleCount,
   onResetScan,
 }: ScanFormProps) {
   const [targetsInput, setTargetsInput] = useState('')
@@ -170,7 +175,8 @@ export function ScanForm({
   }
 
   const handleLoadSample = () => {
-    setTargetsInput('example.com\ncloudflare.com')
+    // Reserved names only (RFC 2606): the demo must never probe a real third party
+    setTargetsInput('example.com\nexample.org')
     setImportStatus(null)
   }
 
@@ -225,18 +231,20 @@ export function ScanForm({
 
   // Collapsed summary (when results exist or a scan is running)
   if (collapsed && (hasResults || isScanning)) {
+    const shownTargets = scanTargets ?? validTargets
+    const shownModuleCount = scanModuleCount ?? selectedModules.length
     return (
       <div className="card px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="min-w-0 space-y-0.5">
           <div className="flex items-baseline gap-3 flex-wrap">
-            <span className="text-sm font-medium text-fg">{validTargets.length} target dipindai</span>
+            <span className="text-sm font-medium text-fg">{shownTargets.length} target dipindai</span>
             <span className="text-xs text-fg-3 tabular-nums">
-              {selectedModules.length} dari {MODULE_NAMES.length} modul
+              {shownModuleCount} dari {MODULE_NAMES.length} modul
             </span>
           </div>
           <p className="text-xs text-fg-2 font-mono truncate max-w-xl">
-            {validTargets.slice(0, 3).join(', ')}
-            {validTargets.length > 3 ? ` +${validTargets.length - 3} lainnya` : ''}
+            {shownTargets.slice(0, 3).join(', ')}
+            {shownTargets.length > 3 ? ` +${shownTargets.length - 3} lainnya` : ''}
           </p>
         </div>
 

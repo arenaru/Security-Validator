@@ -75,6 +75,11 @@ class ScanStatusResponse:
 
     @classmethod
     def from_job(cls, job: ScanJob, include_results: bool = True) -> "ScanStatusResponse":
+        """
+        Snapshot of the job. Collections are copied because the response is
+        serialized after the caller releases job.lock, while the scan thread
+        keeps appending to the originals.
+        """
         return cls(
             scan_id=job.scan_id,
             status=job.status,
@@ -82,12 +87,12 @@ class ScanStatusResponse:
             updated_at=job.updated_at,
             started_at=job.started_at,
             finished_at=job.finished_at,
-            targets=job.targets,
-            modules=job.modules,
+            targets=list(job.targets),
+            modules=list(job.modules),
             progress=job.progress(),
-            results=job.results if include_results else None,
-            errors=job.errors,
-            skipped_targets=job.skipped_targets,
+            results={name: list(items) for name, items in job.results.items()} if include_results else None,
+            errors=list(job.errors),
+            skipped_targets=list(job.skipped_targets),
         )
 
 

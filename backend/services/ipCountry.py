@@ -1,14 +1,11 @@
 from __future__ import annotations
 
-import concurrent.futures
 import socket
 
 import requests
-import urllib3
 
+from backend.utils.parallel import run_parallel
 from backend.utils.target_resolver import extract_host
-
-urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 _BATCH_URL = "http://ip-api.com/batch"
 _BATCH_FIELDS = "status,message,country,countryCode,city,isp,org,as,query"
@@ -54,19 +51,14 @@ def run_ip_country_scan(targets_list: list[str], max_threads: int = 20) -> list[
     if not valid_targets:
         return []
 
-    resolve_results: list[tuple[str, str | None, str | None] | None] = [None] * len(valid_targets)
+    def safe_resolve(target: str) -> tuple[str, str | None, str | None]:
+        try:
+            return _resolve_to_ip(target)
+        except Exception as exc:
+            return target, None, str(exc)[:100]
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=max_threads) as executor:
-        futures = {
-            executor.submit(_resolve_to_ip, target): index
-            for index, target in enumerate(valid_targets)
-        }
-        for future in concurrent.futures.as_completed(futures):
-            index = futures[future]
-            try:
-                resolve_results[index] = future.result()
-            except Exception as exc:
-                resolve_results[index] = (valid_targets[index], None, str(exc)[:100])
+    # Targets skipped after a stop come back as None and are left out.
+    resolve_results = [r for r in run_parallel(safe_resolve, valid_targets, max_threads) if r is not None]
 
     ip_to_indices: dict[str, list[int]] = {}
     dns_errors: dict[int, str] = {}

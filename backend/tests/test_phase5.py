@@ -1,7 +1,7 @@
 import time
 from datetime import timedelta
 
-from backend.models.scan_models import ResultStatus, ScanJob, ScanOptions
+from backend.models.scan_models import ResultStatus, ScanJob, ScanJobStatus, ScanOptions
 from backend.schemas.scan_schemas import ScanCreateRequest
 from backend.services import headerCheck, scan_service as scan_service_module, tlsScanner
 from backend.services.scan_service import InMemoryScanStore, ScanService, _STORE_TTL_SECONDS
@@ -216,6 +216,7 @@ def test_parallelism_option_reaches_module(monkeypatch):
 def test_store_evicts_expired_job():
     store = InMemoryScanStore()
     job = ScanJob(targets=["example.com"], modules=["SSL Certificate Check"])
+    job.status = ScanJobStatus.DONE
 
     job.updated_at = job.updated_at - timedelta(seconds=_STORE_TTL_SECONDS + 60)
     store._jobs[job.scan_id] = job  # insert without triggering eviction
@@ -230,3 +231,13 @@ def test_store_keeps_fresh_job():
     store.save(job)
 
     assert store.get(job.scan_id) is not None
+
+
+def test_store_keeps_queued_job_past_ttl():
+    """A job waiting hours for a scan slot is still owed a run, so it is never evicted."""
+    store = InMemoryScanStore()
+    job = ScanJob(targets=["example.com"], modules=["SSL Certificate Check"])
+    job.updated_at = job.updated_at - timedelta(seconds=_STORE_TTL_SECONDS + 60)
+    store._jobs[job.scan_id] = job
+
+    assert store.get(job.scan_id) is job

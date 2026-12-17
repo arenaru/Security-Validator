@@ -1,4 +1,4 @@
-import { useState, useMemo } from 'react'
+import { memo, useState, useMemo } from 'react'
 import {
   ArrowUpRight,
   Check,
@@ -195,10 +195,10 @@ function getColumnsForModule(moduleName: string): ColumnDef[] {
         sortValue: (item) => Number(normalizeCell(getRaw(item, 'Sisa Hari'))),
         render: (item) => {
           const sisa = normalizeCell(getRaw(item, 'Sisa Hari'))
-          const num = Number(sisa)
-          const isDanger = !isNaN(num) && num <= 14
+          // Colour follows the backend verdict, so UI and report use one threshold
+          const tone = item.status === 'insecure' ? 'text-sev-insecure' : item.status === 'warning' ? 'text-sev-warning' : 'text-fg'
           return (
-            <span className={`font-mono tabular-nums ${isDanger ? 'text-sev-insecure' : 'text-fg'}`}>
+            <span className={`font-mono tabular-nums ${tone}`}>
               {sisa !== '-' ? `${sisa} hari` : '-'}
             </span>
           )
@@ -386,7 +386,8 @@ const SUMMARY_LABEL: Record<SummaryKey, string> = {
   error: 'Error',
 }
 
-export function ResultsTable({ results }: ResultsTableProps) {
+// Memoised: the parent re-renders on every poll, but results only change when a module finishes
+export const ResultsTable = memo(function ResultsTable({ results }: ResultsTableProps) {
   const [selectedModule, setSelectedModule] = useState<string | null>(null)
   const [moduleSearch, setModuleSearch] = useState('')
   const [sortByModule, setSortByModule] = useState<Record<string, SortState>>({})
@@ -394,13 +395,16 @@ export function ResultsTable({ results }: ResultsTableProps) {
   const [selectionAnchorByModule, setSelectionAnchorByModule] = useState<Record<string, number>>({})
   const [copied, setCopied] = useState(false)
 
-  const moduleEntries = Object.entries(results)
+  const moduleEntries = useMemo(() => Object.entries(results), [results])
   const activeModuleName = moduleEntries.some(([moduleName]) => moduleName === selectedModule)
     ? selectedModule!
     : moduleEntries[0]?.[0]
-  const activeItems = moduleEntries.find(([moduleName]) => moduleName === activeModuleName)?.[1] ?? []
+  const activeItems = useMemo(
+    () => moduleEntries.find(([moduleName]) => moduleName === activeModuleName)?.[1] ?? [],
+    [moduleEntries, activeModuleName],
+  )
 
-  const activeColumns = getColumnsForModule(activeModuleName ?? '')
+  const activeColumns = useMemo(() => getColumnsForModule(activeModuleName ?? ''), [activeModuleName])
   const activeSortState = sortByModule[activeModuleName ?? '']
   const selectedRows = selectedRowsByModule[activeModuleName ?? ''] ?? []
   const selectedRowSet = new Set(selectedRows)
@@ -751,4 +755,4 @@ export function ResultsTable({ results }: ResultsTableProps) {
       )}
     </div>
   )
-}
+})

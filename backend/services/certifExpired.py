@@ -1,108 +1,110 @@
-import ssl
-import socket
-import concurrent.futures
-from datetime import datetime
-from urllib.parse import urlparse
-import pytz
 import math
+import socket
+import ssl
+from datetime import datetime, timedelta, timezone
 
-# Zona waktu WIB
-wib = pytz.timezone('Asia/Jakarta')
+from backend.utils.parallel import non_empty, run_parallel
+from backend.utils.tls_probe import EXPIRED_CODE, inspect_tls, sanitize
 
-def sanitize(domain):
-    domain = domain.strip()
-    if domain.startswith("http://") or domain.startswith("https://"):
-        domain = urlparse(domain).netloc
-    domain = domain.split("/")[0]
-    if ":" in domain:
-        domain = domain.split(":")[0]
-    return domain
+# Zona waktu WIB. Indonesia has no daylight saving, so a fixed offset is exact
+# and needs no tz database (pytz / tzdata) in the image.
+wib = timezone(timedelta(hours=7), "WIB")
+
+VULN_INVALID_CERT = "Invalid SSL Certificate"
+VULN_EXPIRING = "SSL Certificate Is About To Expire"
+VULN_HOSTNAME_MISMATCH = "SSL Certificate Name Hostname Mismatch"
+
+__all__ = ["cek_ssl_expiry", "run_ssl_scan", "sanitize"]
+
+
+def _expiry(cert: dict) -> tuple[str, int] | None:
+    """(expiry date in WIB as dd-mm-yyyy, whole days remaining) from a parsed certificate."""
+    not_after = (cert or {}).get("notAfter")
+    if not not_after:
+        return None
+    expiry = datetime.strptime(not_after, "%b %d %H:%M:%S %Y %Z").replace(tzinfo=timezone.utc).astimezone(wib)
+    days = math.ceil((expiry - datetime.now(timezone.utc)).total_seconds() / 86400)
+    return expiry.strftime("%d-%m-%Y"), days
+
 
 def cek_ssl_expiry(domain, port=443, warning_days=30):
-    # KEMBALI KE MODE STRICT (Standard Browser Check)
-    # Ini akan otomatis Error jika Hostname Mismatch atau Self-Signed
-    context = ssl.create_default_context()
-    
+    """
+    Browser-equivalent certificate check: trust chain, hostname and expiry.
+
+    Statuses: VALID; WARNING (expiring within ``warning_days``, or a trusted
+    certificate issued for another name); EXPIRED and INSECURE (expired or
+    untrusted: every client rejects it); Error (could not check).
+    """
     result = {
         "URL": f"https://{domain}",
-        "Status": "Error",       # Default Status
+        "Status": "Error",
         "Sisa Hari": "-",
         "Expired Date": "-",
-        "Detail": "-",            # <--- KOLOM BARU
-        "vuln_name": None
+        "Detail": "-",
+        "vuln_name": None,
     }
-    
-    try:
-        with socket.create_connection((domain, port), timeout=5) as sock:
-            with context.wrap_socket(sock, server_hostname=domain) as ssock:
-                cert = ssock.getpeercert()
-                
-                # Parsing Tanggal
-                expiry_date_utc = datetime.strptime(cert['notAfter'], '%b %d %H:%M:%S %Y %Z')
-                expiry_date_wib = expiry_date_utc.replace(tzinfo=pytz.utc).astimezone(wib)
-                now = datetime.now(pytz.utc).astimezone(wib)
-                delta = expiry_date_wib - now
-                days_remaining = math.ceil(delta.total_seconds() / 86400)
 
-                # Isi Data Tanggal
-                result["Expired Date"] = expiry_date_wib.strftime('%d-%m-%Y')
-                result["Sisa Hari"] = days_remaining
-                
-                # Logic Status (Hanya Valid / Warning / Expired)
-                if days_remaining < 0:
-                    result["Status"] = "EXPIRED"
-                    result["Detail"] = "Certificate has expired"
-                    result["vuln_name"] = "Invalid SSL Certificate" # Match with Acunetix
-                elif days_remaining < warning_days:
-                    result["Status"] = "WARNING"
-                    result["Detail"] = f"Expiring soon ({days_remaining} days)"
-                    result["vuln_name"] = "SSL Certificate Is About To Expire" # Match with Acunetix
-                else:
-                    result["Status"] = "VALID"
-                    result["Detail"] = "Certificate is valid"
-                    result["vuln_name"] = None # No vulnerability
-                    
-    # --- CERTIFICATE ERROR HANDLING ---
-    except ssl.SSLCertVerificationError as e:
-        # ssl.CertificateError is an alias of this class, so branch on the code.
-        result["Status"] = "WARNING"
-        if e.verify_code in (62, 64):  # hostname / IP address mismatch
-            result["Detail"] = "Hostname Mismatch"
-            result["vuln_name"] = "SSL Certificate Name Hostname Mismatch" # [MATCH ACUNETIX]
+    outcome = inspect_tls(domain, port)
+
+    if outcome.error is not None:
+        error = outcome.error
+        if isinstance(error, ssl.SSLError):
+            result["Status"] = "INSECURE"
+            result["Detail"] = "Self-Signed / Handshake Failed"
+            result["vuln_name"] = VULN_INVALID_CERT
+        elif isinstance(error, (socket.timeout, TimeoutError)):
+            result["Detail"] = "Connection Timeout (Web Down)"
+        elif isinstance(error, socket.gaierror):
+            result["Detail"] = "DNS Error (Domain not found)"
         else:
-            if e.verify_code == 10:
+            result["Detail"] = str(error)[:200]
+        return result
+
+    expiry = _expiry(outcome.cert) if outcome.cert else None
+    if expiry:
+        result["Expired Date"], result["Sisa Hari"] = expiry
+
+    if outcome.verify_code is not None:
+        if outcome.hostname_mismatch:
+            result["Status"] = "WARNING"
+            result["Detail"] = "Hostname Mismatch"
+            result["vuln_name"] = VULN_HOSTNAME_MISMATCH
+            # The name is wrong, but the dates still matter: report expiry too.
+            if expiry and expiry[1] < 0:
                 result["Status"] = "EXPIRED"
-            result["Detail"] = f"Certificate verification failed: {e.verify_message}"
-            result["vuln_name"] = "Invalid SSL Certificate" # [MATCH ACUNETIX]
-    except ssl.SSLError as e:
+                result["Detail"] = "Hostname Mismatch; certificate has expired"
+            elif expiry and expiry[1] < warning_days:
+                result["Detail"] = f"Hostname Mismatch; expiring soon ({expiry[1]} days)"
+        elif outcome.verify_code == EXPIRED_CODE:
+            result["Status"] = "EXPIRED"
+            result["Detail"] = f"Certificate verification failed: {outcome.verify_message}"
+            result["vuln_name"] = VULN_INVALID_CERT
+        else:
+            # Untrusted chain, self-signed, revoked...: rejected by every browser.
+            result["Status"] = "INSECURE"
+            result["Detail"] = f"Certificate verification failed: {outcome.verify_message}"
+            result["vuln_name"] = VULN_INVALID_CERT
+        return result
+
+    if not expiry:
+        result["Detail"] = "Certificate has no expiry date"
+        return result
+
+    days_remaining = expiry[1]
+    if days_remaining < 0:
+        result["Status"] = "EXPIRED"
+        result["Detail"] = "Certificate has expired"
+        result["vuln_name"] = VULN_INVALID_CERT
+    elif days_remaining < warning_days:
         result["Status"] = "WARNING"
-        result["Detail"] = "Self-Signed / Handshake Failed"
-        result["vuln_name"] = "Invalid SSL Certificate" # [MATCH ACUNETIX]
-    except socket.timeout:
-        result["Status"] = "Error"
-        result["Detail"] = "Connection Timeout (Web Down)"
-        result["vuln_name"] = None
-    except socket.gaierror:
-        result["Status"] = "Error"
-        result["Detail"] = "DNS Error (Domain not found)"
-        result["vuln_name"] = None
-    except Exception as e:
-        result["Status"] = "Error"
-        result["Detail"] = str(e)
-        result["vuln_name"] = None
-    
+        result["Detail"] = f"Expiring soon ({days_remaining} days)"
+        result["vuln_name"] = VULN_EXPIRING
+    else:
+        result["Status"] = "VALID"
+        result["Detail"] = "Certificate is valid"
     return result
 
+
 def run_ssl_scan(targets: list[str], max_threads: int = 20) -> list[dict]:
-    valid = [sanitize(t) for t in targets if t and t.strip()]
-    results = [None] * len(valid)
-
-    with concurrent.futures.ThreadPoolExecutor(max_workers=max_threads) as executor:
-        futures = {
-            executor.submit(cek_ssl_expiry, domain): index
-            for index, domain in enumerate(valid)
-        }
-        for future in concurrent.futures.as_completed(futures):
-            results[futures[future]] = future.result()
-
+    results = run_parallel(lambda domain: cek_ssl_expiry(domain), [sanitize(t) for t in non_empty(targets)], max_threads)
     return [r for r in results if r is not None]

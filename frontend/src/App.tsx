@@ -20,38 +20,41 @@ function App() {
   const [isLoading, setIsLoading] = useState(false)
   const [isDownloading, setIsDownloading] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [elapsedSeconds, setElapsedSeconds] = useState(0)
   const [connectionLost, setConnectionLost] = useState(false)
 
   const isScanning = scanStatus?.status === 'running' || scanStatus?.status === 'pending'
   const isFinished = scanStatus?.status === 'done' || scanStatus?.status === 'partial' || scanStatus?.status === 'failed'
-
-  // Timer effect for elapsed time
-  useEffect(() => {
-    if (!isScanning) return
-
-    const timer = setInterval(() => {
-      setElapsedSeconds((prev) => prev + 1)
-    }, 1000)
-
-    return () => clearInterval(timer)
-  }, [isScanning])
+  // The server only builds a report for scans that produced results
+  const canDownload = scanStatus?.status === 'done' || scanStatus?.status === 'partial'
 
   // Poll scan status. Each request is scheduled only after the previous one
-  // settles, and anything that resolves after cleanup is ignored.
+  // settles, and anything that resolves after cleanup is ignored. Polls ask
+  // for progress only; full results are fetched when another module has
+  // finished (so the table still fills in live) and once at the end.
   useEffect(() => {
     if (!scanId) return
 
     let cancelled = false
     let timer: ReturnType<typeof setTimeout>
+    let resultsAt = ''
 
     const poll = async () => {
       try {
-        const status = await scanApi.getScanStatus(scanId)
+        let status = await scanApi.getScanStatus(scanId, { includeResults: false })
         if (cancelled) return
-        setScanStatus(status)
+        const finished = status.status === 'done' || status.status === 'partial' || status.status === 'failed'
+        const progressKey = `${status.progress.completedBatches}:${status.progress.completedModules}`
+        if (finished || progressKey !== resultsAt) {
+          status = await scanApi.getScanStatus(scanId, { includeResults: true })
+          if (cancelled) return
+          resultsAt = progressKey
+          setScanStatus(status)
+        } else {
+          // Keep the results already on screen; only progress moved
+          setScanStatus((previous) => ({ ...status, results: previous?.results ?? null }))
+        }
         setConnectionLost(false)
-        if (status.status === 'done' || status.status === 'partial' || status.status === 'failed') return
+        if (finished) return
       } catch (err) {
         if (cancelled) return
         console.error('Error polling scan status:', err)
@@ -78,7 +81,6 @@ function App() {
     try {
       setIsLoading(true)
       setError(null)
-      setElapsedSeconds(0)
 
       const response = await scanApi.createScan({
         targets,
@@ -120,17 +122,19 @@ function App() {
   }
 
   const handleResetScan = () => {
-    if (
-      isScanning &&
-      !window.confirm('Scan masih berjalan. Tinggalkan? Proses di server tetap jalan, tapi hasilnya tidak bisa dibuka lagi.')
-    ) {
-      return
+    if (isScanning) {
+      if (!window.confirm('Scan masih berjalan. Hentikan dan mulai baru? Hasil yang sudah ada akan hilang.')) {
+        return
+      }
+      // Free the server slot; a failure here only means the scan finishes on its own
+      if (scanId) {
+        scanApi.cancelScan(scanId).catch((err) => console.error('Error cancelling scan:', err))
+      }
     }
     setConnectionLost(false)
     setScanId(null)
     setScanStatus(null)
     setError(null)
-    setElapsedSeconds(0)
   }
 
   const handleDownloadReport = async () => {
@@ -186,7 +190,7 @@ function App() {
                 <button
                   type="button"
                   onClick={handleDownloadReport}
-                  disabled={isDownloading || !isFinished}
+                  disabled={isDownloading || !canDownload}
                   className="btn-primary h-8 px-3 text-[13px]"
                   title="Unduh laporan lengkap format Microsoft Excel (.xlsx)"
                 >
@@ -239,6 +243,8 @@ function App() {
             isLoading={isLoading}
             isScanning={isScanning}
             hasResults={hasResults}
+            scanTargets={scanStatus?.targets}
+            scanModuleCount={scanStatus?.modules.length}
             onResetScan={handleResetScan}
           />
         </section>
@@ -249,7 +255,6 @@ function App() {
               progress={scanStatus.progress}
               status={scanStatus.status}
               scanId={scanStatus.scanId}
-              elapsedSeconds={elapsedSeconds}
               onReset={handleResetScan}
             />
           </section>

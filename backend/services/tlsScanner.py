@@ -1,9 +1,9 @@
 from __future__ import annotations
 
-import concurrent.futures
 import shutil
 import subprocess
 
+from backend.utils.parallel import run_parallel
 from backend.utils.target_resolver import UnsafeTargetError, extract_nmap_host
 
 _NMAP_CMD_BASE = ["nmap", "--script", "ssl-enum-ciphers", "-p", "443", "-Pn"]
@@ -101,21 +101,8 @@ def run_tls_scan(targets_list: list[str], max_threads: int = 20) -> dict[str, li
     Scan all targets for SSLv3/TLS1.0/TLS1.1 in parallel, running nmap once
     per target (not once per protocol). Returns a dict keyed by module name.
     """
-    combined: dict[str, list] = {
-        "SSLv3 Detection": [None] * len(targets_list),
-        "TLS 1.0 Detection": [None] * len(targets_list),
-        "TLS 1.1 Detection": [None] * len(targets_list),
+    per_target = [r for r in run_parallel(lambda target: check_tls_protocols(target), targets_list, max_threads) if r]
+    return {
+        module_name: [result[module_name] for result in per_target]
+        for module_name in ("SSLv3 Detection", "TLS 1.0 Detection", "TLS 1.1 Detection")
     }
-
-    with concurrent.futures.ThreadPoolExecutor(max_workers=max_threads) as executor:
-        futures = {
-            executor.submit(check_tls_protocols, target): index
-            for index, target in enumerate(targets_list)
-        }
-        for future in concurrent.futures.as_completed(futures):
-            index = futures[future]
-            result = future.result()
-            for module_name in combined:
-                combined[module_name][index] = result[module_name]
-
-    return {k: [r for r in v if r is not None] for k, v in combined.items()}

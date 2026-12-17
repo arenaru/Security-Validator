@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import threading
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
@@ -72,9 +73,10 @@ def normalize_result_status(raw_status: str | None) -> ResultStatus:
 
     if value in {"valid", "safe", "secure", "ok"}:
         return ResultStatus.SECURE
-    if value in {"warning", "warn", "expired", "invalid_status", "not found", "tls_error", "disclosure"}:
+    if value in {"warning", "warn", "invalid_status", "not found", "tls_error", "disclosure"}:
         return ResultStatus.WARNING
-    if value in {"insecure", "vulnerable", "critical"}:
+    # An expired certificate is broken for every client, not merely at risk.
+    if value in {"insecure", "vulnerable", "critical", "expired"}:
         return ResultStatus.INSECURE
     if value in {"error", "failed", "dns_error", "timeout", "connection_error", "request_error"}:
         return ResultStatus.ERROR
@@ -173,6 +175,18 @@ class ScanJob:
     total_batches: int = 1
     completed_batches: int = 0
     modules_done_this_batch: int = 0
+    # The scan thread mutates results/errors while request threads serialize
+    # them; every read and write of those collections holds this lock.
+    lock: threading.RLock = field(default_factory=threading.RLock, repr=False, compare=False)
+    cancel_event: threading.Event = field(default_factory=threading.Event, repr=False, compare=False)
+
+    @property
+    def is_active(self) -> bool:
+        return self.status in (ScanJobStatus.PENDING, ScanJobStatus.RUNNING)
+
+    @property
+    def has_rows(self) -> bool:
+        return any(self.results.values())
 
     def progress(self) -> Progress:
         # Counted explicitly rather than derived from len(results): once batch 1

@@ -83,9 +83,41 @@ paths:
       operationId: getScanById
       parameters:
         - $ref: '#/components/parameters/ScanId'
+        - name: include_results
+          in: query
+          required: false
+          description: >-
+            Set to false while polling to get status and progress only
+            (`results` is null). Fetch with results when progress moves or the
+            scan finishes.
+          schema:
+            type: boolean
+            default: true
       responses:
         '200':
           description: Scan detail
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ScanStatusResponse'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/scans/{scanId}/cancel:
+    post:
+      tags: [scans]
+      summary: Cancel a queued or running scan
+      description: >-
+        A queued scan ends at once as `failed` ("scan cancelled"). A running
+        scan stops starting new targets, abandons modules still running and
+        ends as `partial` if it already has results, otherwise `failed`.
+        Cancelling a finished scan changes nothing.
+      operationId: cancelScan
+      parameters:
+        - $ref: '#/components/parameters/ScanId'
+      responses:
+        '200':
+          description: Scan status after the cancel request (without results)
           content:
             application/json:
               schema:

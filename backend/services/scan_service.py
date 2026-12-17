@@ -4,11 +4,23 @@ import concurrent.futures
 from dataclasses import dataclass
 from io import BytesIO
 
-import pandas as pd
+from openpyxl import Workbook
 from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
 from openpyxl.styles import Font, PatternFill
 
-from backend.models.scan_models import INFORMATIONAL_MODULES, ModuleError, ModuleResult, ResultStatus, ScanJob, ScanJobStatus, ScanOptions, SkippedTarget, TARGET_BATCH_SIZE, TRUE_POSITIVE_STATUSES, utc_now
+from backend.models.scan_models import (
+	INFORMATIONAL_MODULES,
+	ModuleError,
+	ModuleResult,
+	ResultStatus,
+	ScanJob,
+	ScanJobStatus,
+	ScanOptions,
+	SkippedTarget,
+	TARGET_BATCH_SIZE,
+	TRUE_POSITIVE_STATUSES,
+	utc_now,
+)
 from backend.schemas.scan_schemas import ScanCreateRequest, ScanStatusResponse, ScanSummaryResponse, merge_domain_status, normalize_target_domain
 from backend.utils.report_columns import (
 	GENERIC_COLUMNS,
@@ -21,6 +33,7 @@ from backend.utils.report_columns import (
 from backend.utils.scanner_engine import iter_scanning_engine_results
 from backend.utils.target_resolver import (
 	UnsafeTargetError,
+	explicit_port,
 	partition_by_reachability,
 	private_targets_allowed,
 	probe_targets,
@@ -35,21 +48,36 @@ _STORE_TTL_SECONDS = 4 * 3600  # 4 hours
 # than job parallelism, which governs the expensive HTTP modules.
 _PORT_PROBE_THREADS = 50
 
-# Light tints of the UI's emerald/amber/slate badges, with dark text so they
-# stay readable on Excel's white background.
-_CODE_CELL_STYLES: dict[str, tuple[PatternFill, str]] = {
-	"ok": (PatternFill(start_color="FFD1FAE5", end_color="FFD1FAE5", fill_type="solid"), "FF065F46"),
-	"error": (PatternFill(start_color="FFFEF3C7", end_color="FFFEF3C7", fill_type="solid"), "FF92400E"),
-	"none": (PatternFill(start_color="FFE2E8F0", end_color="FFE2E8F0", fill_type="solid"), "FF475569"),
+# Light tints of the UI's code colors, with dark text so they stay readable on
+# Excel's white background. Built once: every tinted cell shares these objects.
+_CODE_CELL_STYLES: dict[str, tuple[PatternFill, Font]] = {
+	"ok": (PatternFill(start_color="FFD1FAE5", end_color="FFD1FAE5", fill_type="solid"), Font(color="FF065F46", bold=True)),
+	"error": (PatternFill(start_color="FFFEF3C7", end_color="FFFEF3C7", fill_type="solid"), Font(color="FF92400E", bold=True)),
+	"none": (PatternFill(start_color="FFE2E8F0", end_color="FFE2E8F0", fill_type="solid"), Font(color="FF475569", bold=True)),
 }
+
+_EXCEL_SHEET_NAME_LIMIT = 31
+
+
+def _empty_counts() -> dict[str, int]:
+	return {"secure": 0, "warning": 0, "insecure": 0, "error": 0, "info": 0}
 
 
 def _safe_cell(value: object) -> object:
 	"""Scanned servers control much of this text: keep it from breaking or scripting the sheet."""
+	if isinstance(value, (list, tuple, set)):
+		value = ", ".join(str(item) for item in value)
+	elif isinstance(value, dict):
+		value = str(value)
 	if not isinstance(value, str):
 		return value
 	value = ILLEGAL_CHARACTERS_RE.sub("", value)
 	return f"'{value}" if value.startswith("=") else value
+
+
+def _target_key(target: str) -> str:
+	"""Duplicate check for submitted targets: same text ignoring case and a trailing slash."""
+	return target.strip().lower().rstrip("/")
 
 
 class InMemoryScanStore:
@@ -61,9 +89,11 @@ class InMemoryScanStore:
 	def _evict_expired(self, ttl_seconds: int = _STORE_TTL_SECONDS) -> None:
 		cutoff = utc_now().timestamp() - ttl_seconds
 		# Snapshot: other request and scan threads add jobs while we iterate.
+		# Queued and running jobs are never evicted: a job waiting hours for a
+		# scan slot has an old updated_at but is still owed a run.
 		expired = [
 			scan_id for scan_id, job in list(self._jobs.items())
-			if job.updated_at.timestamp() < cutoff
+			if not job.is_active and job.updated_at.timestamp() < cutoff
 		]
 		for scan_id in expired:
 			self._jobs.pop(scan_id, None)
@@ -84,11 +114,21 @@ class ScanService:
 	def create_job(self, request: ScanCreateRequest) -> ScanJob:
 		request.validate()
 
-		clean_targets = [item.strip() for item in request.targets if item and item.strip()]
+		# Duplicates are dropped, keeping first-seen order: a repeated module
+		# would run once but count twice toward progress, and a repeated
+		# target would be scanned and reported twice.
+		clean_targets: list[str] = []
+		seen_targets: set[str] = set()
+		for item in request.targets:
+			target = (item or "").strip()
+			if not target or _target_key(target) in seen_targets:
+				continue
+			seen_targets.add(_target_key(target))
+			clean_targets.append(target)
 		if not clean_targets:
 			raise ValueError("targets must not be empty")
 
-		clean_modules = [item for item in request.modules if item]
+		clean_modules = list(dict.fromkeys(item for item in request.modules if item))
 		if not clean_modules:
 			raise ValueError("modules must not be empty")
 
@@ -119,12 +159,17 @@ class ScanService:
 		if not targets:
 			return [], []
 
+		def check(target: str) -> None:
+			port = explicit_port(target)
+			if port is not None:
+				raise UnsafeTargetError(
+					f"explicit port {port} is not supported; scans use ports 443 and 80 — remove the port"
+				)
+			validate_target_safety(target, allow_private)
+
 		results: list[tuple[str, str | None]] = [(t, None) for t in targets]
 		with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as executor:
-			futures = {
-				executor.submit(validate_target_safety, target, allow_private): index
-				for index, target in enumerate(targets)
-			}
+			futures = {executor.submit(check, target): index for index, target in enumerate(targets)}
 			for future in concurrent.futures.as_completed(futures):
 				index = futures[future]
 				try:
@@ -142,12 +187,32 @@ class ScanService:
 
 		return valid_targets, skipped
 
+	def cancel(self, scan_id: str) -> ScanJob:
+		"""
+		Ask a queued or running scan to stop. A queued scan never starts; a
+		running one stops after the requests already in flight, keeping the
+		results gathered so far.
+		"""
+		job = self.require_job(scan_id)
+		job.cancel_event.set()
+		with job.lock:
+			if job.status == ScanJobStatus.PENDING:
+				job.status = ScanJobStatus.FAILED
+				job.errors.append(ModuleError(module="engine", message="scan cancelled"))
+				job.finished_at = utc_now()
+				job.touch()
+		self.store.save(job)
+		return job
+
 	def run_scan(self, scan_id: str) -> ScanJob:
 		job = self.require_job(scan_id)
-		job.status = ScanJobStatus.RUNNING
-		job.started_at = utc_now()
-		job.finished_at = None
-		job.touch()
+		if job.cancel_event.is_set():
+			return job
+		with job.lock:
+			job.status = ScanJobStatus.RUNNING
+			job.started_at = utc_now()
+			job.finished_at = None
+			job.touch()
 		self.store.save(job)
 
 		try:
@@ -156,30 +221,45 @@ class ScanService:
 			# front, so the first batch starts scanning without waiting on DNS
 			# for the whole list.
 			for start in range(0, len(job.targets), TARGET_BATCH_SIZE):
+				if job.cancel_event.is_set():
+					break
 				batch = job.targets[start:start + TARGET_BATCH_SIZE]
 				job.modules_done_this_batch = 0
 				self._run_batch(job, batch)
-				job.completed_batches += 1
-				job.modules_done_this_batch = 0
-				job.touch()
+				with job.lock:
+					job.completed_batches += 1
+					job.modules_done_this_batch = 0
+					job.touch()
 				self.store.save(job)
 
-			if job.errors and job.results:
-				job.status = ScanJobStatus.PARTIAL
-			elif job.errors and not job.results:
-				job.status = ScanJobStatus.FAILED
-			else:
-				job.status = ScanJobStatus.DONE
+			with job.lock:
+				if job.cancel_event.is_set():
+					job.errors.append(ModuleError(module="engine", message="scan cancelled"))
+				job.status = self._final_status(job)
 
 		except Exception as exc:
-			job.status = ScanJobStatus.FAILED
-			job.errors.append(ModuleError(module="engine", message=str(exc)[:200]))
+			with job.lock:
+				job.errors.append(ModuleError(module="engine", message=str(exc)[:200]))
+				job.status = self._final_status(job)
 		finally:
-			job.finished_at = utc_now()
-			job.touch()
+			with job.lock:
+				job.finished_at = utc_now()
+				job.touch()
 			self.store.save(job)
 
 		return job
+
+	@staticmethod
+	def _final_status(job: ScanJob) -> ScanJobStatus:
+		"""
+		DONE when nothing failed; PARTIAL when something failed but rows exist;
+		FAILED when something failed and there is not a single row. "Rows exist"
+		means real rows: a failed module leaves an empty list under its key,
+		which must not count.
+		"""
+		if not job.errors:
+			return ScanJobStatus.DONE
+		return ScanJobStatus.PARTIAL if job.has_rows else ScanJobStatus.FAILED
 
 	def _run_batch(self, job: ScanJob, batch: list[str]) -> None:
 		"""
@@ -197,15 +277,16 @@ class ScanService:
 		probes = probe_targets(batch, max_threads=_PORT_PROBE_THREADS)
 		reachable, unreachable = partition_by_reachability(batch, probes)
 
-		for target, reason in unreachable:
-			job.skipped_targets.append(SkippedTarget(target=target, reason=reason))
 		if unreachable:
-			job.touch()
+			with job.lock:
+				for target, reason in unreachable:
+					job.skipped_targets.append(SkippedTarget(target=target, reason=reason))
+				job.touch()
 			self.store.save(job)
 
 		# Nothing reachable in this batch is not fatal for the scan; later
 		# batches may still have live hosts.
-		if not reachable:
+		if not reachable or job.cancel_event.is_set():
 			return
 
 		resolved_targets = resolve_targets(
@@ -219,88 +300,102 @@ class ScanService:
 			job.modules,
 			timeout=job.options.timeout_seconds,
 			parallelism=max(1, job.options.parallelism),
+			cancel_event=job.cancel_event,
 		):
-			job.modules_done_this_batch += 1
-
 			if err is not None:
-				# setdefault, not assignment: a module failing in this batch
-				# must not erase rows it returned in an earlier one.
-				job.results.setdefault(module_name, [])
-				counts = job.counts.setdefault(
-					module_name, {"secure": 0, "warning": 0, "insecure": 0, "error": 0, "info": 0}
-				)
-				counts["error"] += 1
-				job.errors.append(ModuleError(module=module_name, message=str(err)[:200]))
-				job.touch()
+				with job.lock:
+					job.modules_done_this_batch += 1
+					# setdefault, not assignment: a module failing in this batch
+					# must not erase rows it returned in an earlier one.
+					job.results.setdefault(module_name, [])
+					# Counted per target, like the rows of a module that ran:
+					# every target of this batch went without a result.
+					job.counts.setdefault(module_name, _empty_counts())["error"] += len(resolved_targets)
+					job.errors.append(ModuleError(module=module_name, message=str(err)[:200]))
+					job.touch()
 				self.store.save(job)
 				continue
 
 			normalized, module_errors, module_counts = self._normalize_module_output(module_name, payload)
-			job.results.setdefault(module_name, []).extend(normalized)
-			counts = job.counts.setdefault(
-				module_name, {"secure": 0, "warning": 0, "insecure": 0, "error": 0, "info": 0}
-			)
-			for status_name, value in module_counts.items():
-				counts[status_name] = counts.get(status_name, 0) + value
-			job.errors.extend(module_errors)
-			if module_name not in INFORMATIONAL_MODULES:
-				for item in normalized:
-					if item.status not in TRUE_POSITIVE_STATUSES:
-						continue
-					domain = normalize_target_domain(item.target)
-					if domain:
-						current = job.domain_worst.get(domain, ResultStatus.INFO)
-						job.domain_worst[domain] = merge_domain_status(current, item.status)
-			job.touch()
+			with job.lock:
+				job.modules_done_this_batch += 1
+				job.results.setdefault(module_name, []).extend(normalized)
+				counts = job.counts.setdefault(module_name, _empty_counts())
+				for status_name, value in module_counts.items():
+					counts[status_name] = counts.get(status_name, 0) + value
+				job.errors.extend(module_errors)
+				if module_name not in INFORMATIONAL_MODULES:
+					for item in normalized:
+						if item.status not in TRUE_POSITIVE_STATUSES:
+							continue
+						domain = normalize_target_domain(item.target)
+						if domain:
+							current = job.domain_worst.get(domain, ResultStatus.INFO)
+							job.domain_worst[domain] = merge_domain_status(current, item.status)
+				job.touch()
 			self.store.save(job)
 
 	def get_status(self, scan_id: str, include_results: bool = True) -> ScanStatusResponse:
 		job = self.require_job(scan_id)
-		return ScanStatusResponse.from_job(job, include_results=include_results)
+		with job.lock:
+			return ScanStatusResponse.from_job(job, include_results=include_results)
 
 	def get_summary(self, scan_id: str) -> ScanSummaryResponse:
 		job = self.require_job(scan_id)
-		return ScanSummaryResponse.from_job(job)
+		with job.lock:
+			return ScanSummaryResponse.from_job(job)
 
 	def build_xlsx_report(self, scan_id: str) -> bytes:
 		job = self.require_job(scan_id)
+		with job.lock:
+			modules = list(job.modules)
+			results = {name: list(items) for name, items in job.results.items()}
 
-		summary_rows = []
-		for module_name in job.modules:
-			module_items = job.results.get(module_name, [])
-			summary_rows.append({"module": module_name, "count": len(module_items)})
+		workbook = Workbook()
+		summary = workbook.active
+		summary.title = "summary"
+		summary.append(["module", "count"])
+		for module_name in modules:
+			summary.append([module_name, len(results.get(module_name, []))])
+
+		used_sheet_names = {"summary"}
+		for module_name in modules:
+			module_items = results.get(module_name, [])
+			sheet_name = self._sheet_name(module_name, used_sheet_names)
+			spec = MODULE_COLUMNS.get(module_name)
+
+			if spec is None:
+				headers = list(GENERIC_COLUMNS)
+				rows = [self._generic_row(item) for item in module_items]
+			else:
+				headers = [header for header, _ in spec]
+				rows = [self._spec_row(item, spec, index) for index, item in enumerate(module_items, start=1)]
+
+			# Headers are written even when a module returned no rows.
+			sheet = workbook.create_sheet(sheet_name)
+			sheet.append(headers)
+			for row in rows:
+				sheet.append([row.get(header) for header in headers])
+
+			code_columns = HTTP_CODE_COLUMNS.get(module_name)
+			if code_columns:
+				self._fill_code_cells(sheet, headers, rows, code_columns)
 
 		bio = BytesIO()
-		with pd.ExcelWriter(bio, engine="openpyxl") as writer:
-			pd.DataFrame(summary_rows).to_excel(writer, index=False, sheet_name="summary")
-
-			for module_name in job.modules:
-				module_items = job.results.get(module_name, [])
-				sheet_name = module_name[:31] if module_name else "results"
-				spec = MODULE_COLUMNS.get(module_name)
-
-				if spec is None:
-					headers = list(GENERIC_COLUMNS)
-					rows = [self._generic_row(item) for item in module_items]
-				else:
-					headers = [header for header, _ in spec]
-					rows = [
-						self._spec_row(item, spec, index)
-						for index, item in enumerate(module_items, start=1)
-					]
-
-				# Explicit columns so headers are still written when a module
-				# returned no rows; pd.DataFrame([]) would emit a blank sheet.
-				df = pd.DataFrame(rows, columns=headers)
-				df.to_excel(writer, index=False, sheet_name=sheet_name)
-
-				code_columns = HTTP_CODE_COLUMNS.get(module_name)
-				if code_columns:
-					self._fill_code_cells(
-						writer.sheets[sheet_name], headers, rows, code_columns
-					)
-
+		workbook.save(bio)
 		return bio.getvalue()
+
+	@staticmethod
+	def _sheet_name(module_name: str, used: set[str]) -> str:
+		"""Excel caps sheet names at 31 characters; keep truncated names unique."""
+		base = (module_name or "results")[:_EXCEL_SHEET_NAME_LIMIT]
+		name, counter = base, 2
+		while name.lower() in {u.lower() for u in used}:
+			suffix = f" ({counter})"
+			name = f"{base[:_EXCEL_SHEET_NAME_LIMIT - len(suffix)]}{suffix}"
+			counter += 1
+		used.add(name)
+		return name
 
 	def _generic_row(self, item: ModuleResult) -> dict[str, object]:
 		return {
@@ -333,26 +428,20 @@ class ScanService:
 		rows: list[dict[str, object]],
 		code_columns: frozenset[str],
 	) -> None:
-		"""
-		Tint HTTP code cells to match the UI badges (emerald/amber/slate).
-
-		Light tints with dark text rather than the UI's dark-theme hex values,
-		which would be unreadable on Excel's white background.
-		"""
+		"""Tint HTTP code cells to match the UI (light tints, dark text, for a white sheet)."""
 		for header in code_columns:
 			if header not in headers:
 				continue
 			column_index = headers.index(header) + 1
 			for offset, row in enumerate(rows):
-				bucket = code_fill_bucket(row.get(header))
-				style = _CODE_CELL_STYLES.get(bucket)
+				style = _CODE_CELL_STYLES.get(code_fill_bucket(row.get(header)))
 				if style is None:
 					continue
-				fill, font_color = style
+				fill, font = style
 				# +2: row 1 is the header, and enumerate starts at 0.
 				cell = worksheet.cell(row=offset + 2, column=column_index)
 				cell.fill = fill
-				cell.font = Font(color=font_color, bold=True)
+				cell.font = font
 
 	def require_job(self, scan_id: str) -> ScanJob:
 		job = self.store.get(scan_id)
@@ -370,17 +459,13 @@ class ScanService:
 
 		if payload is None:
 			errors.append(ModuleError(module=module_name, message="module returned no payload"))
-			return [], errors, {"secure": 0, "warning": 0, "insecure": 0, "error": 0, "info": 0}
+			return [], errors, _empty_counts()
 
-		if module_name == "HSTS Security Check" and isinstance(payload, tuple) and len(payload) == 2:
-			for row in self._flatten_hsts_tuple(payload):
-				all_results.append(ModuleResult.from_legacy(module_name, row))
-
-		elif isinstance(payload, list):
+		if isinstance(payload, list):
 			for item in payload:
 				if isinstance(item, dict):
 					all_results.append(ModuleResult.from_legacy(module_name, item))
-				else:
+				elif item is not None:
 					errors.append(ModuleError(module=module_name, message="unsupported list item", target=str(item)))
 
 		elif isinstance(payload, dict):
@@ -389,61 +474,12 @@ class ScanService:
 		else:
 			errors.append(ModuleError(module=module_name, message="unsupported payload type", target=str(type(payload))))
 
-		counts = {"secure": 0, "warning": 0, "insecure": 0, "error": 0, "info": 0}
+		counts = _empty_counts()
 		for r in all_results:
 			counts[r.status.value] = counts.get(r.status.value, 0) + 1
 
 		# Every scanned target stays visible, regardless of outcome. The domain
-		# verdict is kept honest separately (see run_scan): only true-positive
+		# verdict is kept honest separately (see _run_batch): only true-positive
 		# rows feed domain_worst, so a secure or errored target cannot change a
 		# domain's overall status.
 		return all_results, errors, counts
-
-	def _flatten_hsts_tuple(self, payload: tuple[object, object]) -> list[dict[str, object]]:
-		secure_list, failed_list = payload
-		output: list[dict[str, object]] = []
-
-		if isinstance(secure_list, list):
-			for item in secure_list:
-				row = self._parse_hsts_line(item, default_status="SECURE")
-				if row:
-					output.append(row)
-
-		if isinstance(failed_list, list):
-			for item in failed_list:
-				row = self._parse_hsts_line(item, default_status="INSECURE")
-				if row:
-					output.append(row)
-
-		return output
-
-	def _parse_hsts_line(self, raw: object, default_status: str) -> dict[str, object] | None:
-		if not isinstance(raw, str):
-			return None
-
-		parts = [chunk.strip() for chunk in raw.split(" | ")]
-		if not parts:
-			return None
-
-		target = parts[0]
-
-		if len(parts) >= 3 and parts[1] == "ERROR":
-			return {"URL": target, "Status": "ERROR", "Detail": parts[2]}
-		if len(parts) >= 4 and parts[1] == "HTTP_STATUS":
-			return {
-				"URL": target,
-				"Status": "INVALID_STATUS",
-				"Detail": f"HTTP {parts[2]} {parts[3]}",
-			}
-		if len(parts) >= 4 and parts[1] == "NOT_FOUND":
-			return {
-				"URL": target,
-				"Status": "NOT FOUND",
-				"Detail": f"HTTP {parts[2]} {parts[3]}",
-			}
-		if len(parts) >= 2:
-			detail = parts[1]
-			status = default_status
-			return {"URL": target, "Status": status, "Detail": detail}
-
-		return {"URL": target, "Status": "INFO", "Detail": "Unknown HSTS result"}

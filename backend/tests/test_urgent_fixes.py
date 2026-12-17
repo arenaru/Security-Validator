@@ -109,7 +109,8 @@ def _run_with_verify_error(check, code):
 @pytest.mark.parametrize("code,status,vuln", [
     (62, "WARNING", "SSL Certificate Name Hostname Mismatch"),
     (10, "EXPIRED", "Invalid SSL Certificate"),
-    (18, "WARNING", "Invalid SSL Certificate"),
+    # Untrusted chain (here: self-signed in chain) is rejected by every browser.
+    (18, "INSECURE", "Invalid SSL Certificate"),
 ])
 def test_expiry_check_names_the_real_certificate_problem(code, status, vuln):
     result = _run_with_verify_error(certifExpired.cek_ssl_expiry, code)

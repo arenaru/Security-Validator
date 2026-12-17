@@ -1,14 +1,11 @@
 import requests
-import urllib3
-import concurrent.futures
 
-from backend.utils.target_resolver import build_target_candidates, REDIRECT_GUARD
-
-urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+from backend.utils.parallel import non_empty, run_parallel
+from backend.utils.target_resolver import REDIRECT_GUARD, USER_AGENT, build_target_candidates
 
 TIMEOUT = 10
 HEADERS = {
-    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) VA-Dashboard/1.0",
+    "User-Agent": USER_AGENT,
     "Content-Type": "application/json", 
     "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
 }
@@ -23,18 +20,22 @@ BAD_PAYLOADS = [
     "'invalid_json'"
 ]
 
+SIGNATURES = (
+    "SyntaxError: Unexpected token",
+    "node_modules/body-parser",
+    "node_modules/express",
+    "/var/www/node_modules",
+    "at JSON.parse (<anonymous>)",
+    "ReferenceError:",
+    "TypeError:",
+    "at createStrictSyntaxError",
+    "Unexpected end of JSON input",  # Signature baru untuk payload {"test":
+)
+
+
 def get_signatures():
-    return [
-        "SyntaxError: Unexpected token",
-        "node_modules/body-parser",
-        "node_modules/express",
-        "/var/www/node_modules",
-        "at JSON.parse (<anonymous>)",
-        "ReferenceError:",
-        "TypeError:",
-        "at createStrictSyntaxError",
-        "Unexpected end of JSON input" # Signature baru untuk payload {"test":
-    ]
+    return SIGNATURES
+
 
 def scan_single_target(target):
     candidate_urls = build_target_candidates(target)
@@ -116,9 +117,6 @@ def scan_single_target(target):
     }
 
 def run_node_scan(targets_list, max_threads=20):
-    results = []
-    with concurrent.futures.ThreadPoolExecutor(max_workers=max_threads) as executor:
-        futures = {executor.submit(scan_single_target, t): t for t in targets_list}
-        for future in concurrent.futures.as_completed(futures):
-            results.append(future.result())
-    return results
+    """Node.js debug check for every target in parallel, in input order."""
+    results = run_parallel(lambda target: scan_single_target(target), non_empty(targets_list), max_threads)
+    return [r for r in results if r is not None]

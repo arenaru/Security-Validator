@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react'
 import { Loader2, RotateCcw } from 'lucide-react'
 import type { Progress, ScanStatus } from '../types'
 import { StatusDot } from './StatusDot'
@@ -6,7 +7,6 @@ interface ProgressBarProps {
   progress: Progress
   status: ScanStatus
   scanId?: string
-  elapsedSeconds?: number
   onReset?: () => void
 }
 
@@ -37,11 +37,24 @@ export function ProgressBar({
   progress,
   status,
   scanId,
-  elapsedSeconds = 0,
   onReset,
 }: ProgressBarProps) {
   const percent = Math.min(100, Math.max(0, progress.percent))
   const isFinished = status === 'done' || status === 'partial' || status === 'failed'
+  const isScanning = status === 'pending' || status === 'running'
+  const [elapsedSeconds, setElapsedSeconds] = useState(0)
+
+  // A new scan starts the clock from zero
+  useEffect(() => {
+    setElapsedSeconds(0)
+  }, [scanId])
+
+  // The clock ticks here, so only this card re-renders every second
+  useEffect(() => {
+    if (!isScanning) return
+    const timer = setInterval(() => setElapsedSeconds((prev) => prev + 1), 1000)
+    return () => clearInterval(timer)
+  }, [isScanning])
 
   return (
     <section className="card px-5 py-4 space-y-3" aria-label="Scan progress">

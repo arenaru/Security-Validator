@@ -1,113 +1,75 @@
-import requests
-import urllib3
 import re
-import concurrent.futures
 
-from backend.utils.target_resolver import build_target_candidates, REDIRECT_GUARD
+import requests
 
-# Matikan warning sertifikat SSL
-urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+from backend.utils.http_fetch import fetch_page
+from backend.utils.parallel import non_empty, run_parallel
+from backend.utils.target_resolver import build_target_candidates
 
 # Regex untuk menangkap versi PHP (misal: 7.4.3, 8.0, 5.6)
-# Menangkap pola angka.angka(.angka optional)
 PHP_VERSION_REGEX = re.compile(r'PHP\/([0-9]+\.[0-9]+(\.[0-9]+)?)', re.IGNORECASE)
+
+
+def find_php_versions(page) -> list[str]:
+    """PHP versions disclosed in X-Powered-By or Server on any hop of the redirect chain."""
+    found = []
+    for hop in page.hops:
+        for header_name in ('X-Powered-By', 'Server'):
+            value = hop.headers.get(header_name, '') or ''
+            match = PHP_VERSION_REGEX.search(value)
+            if match:
+                entry = f"PHP {match.group(1)} (in {header_name})"
+            elif "php" in value.lower() and any(c.isdigit() for c in value):
+                entry = f"{value.strip()} (in {header_name})"
+            else:
+                continue
+            if entry not in found:
+                found.append(entry)
+    return found
 
 
 def check_php_version(target):
     candidates = build_target_candidates(target)
-    
-    # Header palsu standard
-    headers_req = {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36'
-    }
-
-    # Struktur Default
     result = {
         "URL": candidates[0] if candidates else target.strip(),
         "status": "SECURE",
         "details": "No PHP version detected",
-        "vuln_name": None # Field wajib untuk PDF Gen
+        "vuln_name": None,
     }
-
     last_error = None
 
     for url in candidates:
         try:
-            # Request HEAD (Hemat bandwidth)
-            # allow_redirects=True agar kita bisa melacak chain redirect
-            response = requests.head(url, hooks=REDIRECT_GUARD, headers=headers_req, verify=False, timeout=10, allow_redirects=True)
-
-            result["URL"] = url
-
-            # --- LOGIC ROBUST: Cek History (Redirects) & Final Response ---
-            # Kita gabungkan semua respon (redirect 301, 302, sampai 200 OK)
-            all_responses = response.history + [response]
-
-            found_versions = set()
-
-            for resp in all_responses:
-                headers = resp.headers
-
-                # Cek header X-Powered-By dan Server
-                for header_name in ['X-Powered-By', 'Server']:
-                    header_val = headers.get(header_name, '')
-
-                    # 1. Cek Regex Versi (Paling Akurat)
-                    # Contoh: "X-Powered-By: PHP/7.4.3"
-                    match = PHP_VERSION_REGEX.search(header_val)
-                    if match:
-                        # Ambil grup 1 (angkanya saja, misal 7.4.3)
-                        found_versions.add(f"PHP {match.group(1)} (in {header_name})")
-
-                    # 2. Cek String "PHP" biasa (Fallback)
-                    elif "php" in header_val.lower():
-                        # Pastikan ada angka biar gak false positive sama string biasa
-                        if any(c.isdigit() for c in header_val):
-                            found_versions.add(f"{header_val.strip()} (in {header_name})")
-
-            # --- KEPUTUSAN ---
-            if found_versions:
-                result["status"] = "DISCLOSURE"
-                result["details"] = ", ".join(list(found_versions))
-                # Nama Vulnerability Standar Acunetix (Severity: Low)
-                # Pastikan nama ini ada di acunetix_vulnerabilities.json Anda
-                result["vuln_name"] = "Version Disclosure (PHP)"
-
-            return result
-
+            page = fetch_page(url)
         except requests.exceptions.Timeout:
             last_error = (url, "Connection Timeout")
             continue
-        except requests.exceptions.ConnectionError as e:
-            last_error = (url, str(e))
-            continue
         except Exception as e:
-            last_error = (url, str(e))
+            last_error = (url, str(e)[:200])
             continue
 
-    if last_error:
-        result["URL"] = last_error[0]
-        result["status"] = "ERROR"
-        result["details"] = last_error[1]
-        result["vuln_name"] = None
+        result["URL"] = url
+        versions = find_php_versions(page)
+        if versions:
+            result["status"] = "DISCLOSURE"
+            result["details"] = ", ".join(versions)
+            result["vuln_name"] = "Version Disclosure (PHP)"
         return result
 
+    if last_error:
+        result.update({"URL": last_error[0], "status": "ERROR", "details": last_error[1], "vuln_name": None})
     return result
 
+
+def _safe_check(target):
+    # A crash on one target must not drop its row: every target stays visible.
+    try:
+        return check_php_version(target)
+    except Exception as exc:
+        return {"URL": target, "status": "ERROR", "details": f"Error: {str(exc)[:150]}", "vuln_name": None}
+
+
 def run_php_scan(targets_list, max_threads=20):
-    """
-    Fungsi utama yang dipanggil oleh scanner_engine.py
-    Menggunakan Multithreading agar cepat.
-    """
-    results = []
-    with concurrent.futures.ThreadPoolExecutor(max_workers=max_threads) as executor:
-        # Submit task paralel
-        futures = {executor.submit(check_php_version, t): t for t in targets_list}
-        
-        for future in concurrent.futures.as_completed(futures):
-            try:
-                results.append(future.result())
-            except Exception:
-                pass # Skip jika ada error thread fatal
-                
-    return results
+    """PHP version disclosure check for every target in parallel, in input order."""
+    results = run_parallel(_safe_check, non_empty(targets_list), max_threads)
+    return [r for r in results if r is not None]

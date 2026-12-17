@@ -1,32 +1,17 @@
-import concurrent.futures
 import re
-import time
+import time  # noqa: F401  (tests stub time.sleep through this module)
 
 import requests
-import urllib3
 
-from backend.utils.target_resolver import build_target_candidates, REDIRECT_GUARD
-
-urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
-
-# (connect, read) so a slow connect cannot eat the whole read budget.
-TIMEOUT = (5, 10)
-TIMEOUT_RETRIES = 1
-RETRY_BACKOFF_SECONDS = 1.0
-USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/115.0.0.0 Safari/537.36"
-
-# Browser-like headers. A bare User-Agent is enough of an outlier that some WAFs
-# answer 403 to it, which would be reported as the target's real response code.
-HEADERS = {
-    "User-Agent": USER_AGENT,
-    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
-    "Accept-Language": "en-US,en;q=0.9",
-}
+from backend.utils.http_fetch import BODY_HEAD_BYTES, FETCH_TIMEOUT_RETRIES as TIMEOUT_RETRIES
+from backend.utils.http_fetch import fetch_page
+from backend.utils.parallel import non_empty, run_parallel
+from backend.utils.target_resolver import build_target_candidates
 
 
 # Only the head of the body is inspected: placeholder pages are small and their
 # markers sit near the top, so scanning megabytes of a real site buys nothing.
-PLACEHOLDER_SCAN_BYTES = 20_000
+PLACEHOLDER_SCAN_BYTES = BODY_HEAD_BYTES
 
 # Visible-text length under which a page counts as "thin". Weak signatures such
 # as "coming soon" only count on thin pages or in the <title>, so a real article
@@ -142,32 +127,17 @@ def _detect_placeholder(response):
     return None
 
 
-def _get_with_retry(candidate, headers):
+def _get_with_retry(candidate):
     """
-    GET a candidate, retrying only on timeout (transient). Connection and TLS
-    errors are deterministic for a given host/port, so retrying them just
-    doubles scan time.
+    GET a candidate through the shared per-batch fetch (backend.utils.http_fetch),
+    which retries only timeouts and reads just the head of the body.
 
     Redirects are followed so the reported code matches what a browser, curl -L,
     or any other response-code tool reports. Stopping at the first hop would
     report 308 for a host that actually answers 200, and would hide a redirect
     to a 403 login/WAF page behind a harmless 302.
     """
-    last_timeout = None
-    for attempt in range(TIMEOUT_RETRIES + 1):
-        try:
-            return requests.get(
-                candidate, hooks=REDIRECT_GUARD,
-                headers=headers,
-                timeout=TIMEOUT,
-                verify=False,
-                allow_redirects=True,
-            )
-        except requests.exceptions.Timeout as exc:
-            last_timeout = exc
-            if attempt < TIMEOUT_RETRIES:
-                time.sleep(RETRY_BACKOFF_SECONDS)
-    raise last_timeout
+    return fetch_page(candidate)
 
 
 def check_response_code(target):
@@ -181,12 +151,11 @@ def check_response_code(target):
     They differ only when the target redirects.
     """
     candidates = build_target_candidates(target)
-    headers = dict(HEADERS)
     candidate_errors = []
 
     for candidate in candidates:
         try:
-            response = _get_with_retry(candidate, headers)
+            response = _get_with_retry(candidate)
 
             first_code = response.history[0].status_code if response.history else response.status_code
             final_code = response.status_code
@@ -291,19 +260,6 @@ def check_response_code(target):
 
 
 def run_response_code_scan(targets_list, max_threads=20):
-    """
-    Run HTTP response code scan for multiple targets in parallel.
-    Returns: list of results in original target order.
-    """
-    valid_targets = [target for target in targets_list if target.strip()]
-    results = [None] * len(valid_targets)
-
-    with concurrent.futures.ThreadPoolExecutor(max_workers=max_threads) as executor:
-        futures = {
-            executor.submit(check_response_code, target): index
-            for index, target in enumerate(valid_targets)
-        }
-        for future in concurrent.futures.as_completed(futures):
-            results[futures[future]] = future.result()
-
-    return results
+    """Run the response code check for every target in parallel, in input order."""
+    results = run_parallel(lambda target: check_response_code(target), non_empty(targets_list), max_threads)
+    return [r for r in results if r is not None]

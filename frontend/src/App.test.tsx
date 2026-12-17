@@ -55,4 +55,42 @@ describe('App', () => {
     expect(screen.queryByText('1 target dipindai')).not.toBeNull()
     vi.unstubAllGlobals()
   })
+
+  it('cancels the server scan when a running scan is abandoned', async () => {
+    vi.spyOn(scanApi, 'getScanStatus').mockReturnValue(new Promise(() => {}))
+    const cancel = vi.spyOn(scanApi, 'cancelScan').mockResolvedValue()
+    vi.stubGlobal('confirm', vi.fn().mockReturnValue(true))
+    startScan()
+
+    fireEvent.click(await screen.findByRole('button', { name: /Scan baru/ }))
+
+    expect(cancel).toHaveBeenCalledWith('abc')
+    vi.unstubAllGlobals()
+  })
+
+  it('polls without results while running and fetches them only when progress moves', async () => {
+    const running: ScanStatusResponse = { ...finishedWithoutResults, status: 'running', skippedTargets: [],
+      progress: { ...finishedWithoutResults.progress, completedModules: 0, percent: 0, completedBatches: 0 } }
+    const poll = vi.spyOn(scanApi, 'getScanStatus').mockResolvedValue(running)
+    startScan()
+
+    await wait(2600)
+    const withResults = poll.mock.calls.filter(([, options]) => options?.includeResults)
+    const light = poll.mock.calls.filter(([, options]) => options?.includeResults === false)
+    expect(light.length).toBeGreaterThanOrEqual(2)
+    // Progress never moved, so results were fetched once
+    expect(withResults).toHaveLength(1)
+  })
+
+  it('keeps the Excel download off for a failed scan', async () => {
+    const failed: ScanStatusResponse = {
+      ...finishedWithoutResults, status: 'failed', skippedTargets: [],
+      results: { HSTS: [{ module: 'HSTS', target: 'a', status: 'secure', details: '', raw: {} }] } as unknown as ScanStatusResponse['results'],
+    }
+    vi.spyOn(scanApi, 'getScanStatus').mockResolvedValue(failed)
+    startScan()
+
+    const download = await screen.findByRole('button', { name: /Unduh Excel/ }, { timeout: 3000 })
+    expect((download as HTMLButtonElement).disabled).toBe(true)
+  })
 })

@@ -6,7 +6,7 @@ import os
 import re
 import socket
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from urllib.parse import urljoin, urlparse
 
 import requests
@@ -15,9 +15,16 @@ import urllib3
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 PROBE_TIMEOUT = (3, 5)
-PROBE_HEADERS = {
-    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/115.0.0.0 Safari/537.36"
+
+# One browser-like User-Agent for every module. Some WAFs answer differently
+# per UA, so modules sending different UAs could see different sites.
+USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/115.0.0.0 Safari/537.36"
+BROWSER_HEADERS = {
+    "User-Agent": USER_AGENT,
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+    "Accept-Language": "en-US,en;q=0.9",
 }
+PROBE_HEADERS = {"User-Agent": USER_AGENT}
 
 # A TCP connect is orders of magnitude cheaper than an HTTP request: it needs no
 # TLS handshake and no response body, so it can run at high concurrency. Hosts
@@ -61,6 +68,23 @@ def extract_host(target: str) -> str:
         target = f"https://{target}"
     host = urlparse(target).hostname or ""
     return host.rstrip(".")
+
+
+def explicit_port(target: str) -> int | None:
+    """
+    The port written in a target ("host:8443", "https://host:8443/x"), or None.
+
+    Raises UnsafeTargetError for a malformed port. Scans only probe 443 and 80
+    (TCP pre-flight, TLS checks, nmap), so a target naming another port cannot
+    be scanned faithfully and is rejected at job creation.
+    """
+    text = str(target or "").strip()
+    if "://" not in text:
+        text = f"https://{text}"
+    try:
+        return urlparse(text).port
+    except ValueError as exc:
+        raise UnsafeTargetError(f"invalid port in target: '{target}'") from exc
 
 
 def is_safe_hostname_format(host: str) -> bool:
@@ -204,6 +228,18 @@ def _connect_once(host: str, port: int, timeout: float) -> tuple[bool, float | N
         sock.close()
 
 
+def _probe_port(host: str, port: int, timeout: float, timeout_retries: int) -> tuple[bool, float | None, str | None]:
+    """Connect to one port, retrying timeouts (see _connect_once). Returns (opened, latency_ms, error)."""
+    error = None
+    for attempt in range(timeout_retries + 1):
+        opened, latency_ms, error, retryable = _connect_once(host, port, timeout)
+        if opened:
+            return True, latency_ms, None
+        if not retryable or attempt == timeout_retries:
+            break
+    return False, None, error
+
+
 def probe_host_ports(
     host: str,
     ports: tuple[int, ...] = (HTTPS_PORT, HTTP_PORT),
@@ -216,33 +252,29 @@ def probe_host_ports(
     a real host, so reachability is decided by connect success, never by how
     many milliseconds it took.
 
-    Timeouts are retried (see _connect_once) so a transient drop does not
-    wrongly evict a live host from the whole scan; refusals are not.
+    Ports are probed at the same time, so a host that drops packets costs one
+    timeout (plus retry) rather than one per port. Timeouts are retried (see
+    _connect_once) so a transient drop does not wrongly evict a live host from
+    the whole scan; refusals are not.
     """
     if not host:
         return PortProbe(host=host, error="empty host")
 
-    open_ports: list[int] = []
-    best_ms: float | None = None
-    last_error: str | None = None
+    if len(ports) == 1:
+        outcomes = [_probe_port(host, ports[0], timeout, timeout_retries)]
+    else:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=len(ports)) as executor:
+            outcomes = list(executor.map(lambda port: _probe_port(host, port, timeout, timeout_retries), ports))
 
-    for port in ports:
-        for attempt in range(timeout_retries + 1):
-            opened, latency_ms, error, retryable = _connect_once(host, port, timeout)
-            if opened:
-                open_ports.append(port)
-                if best_ms is None or latency_ms < best_ms:
-                    best_ms = latency_ms
-                break
-            last_error = error
-            if not retryable or attempt == timeout_retries:
-                break
+    open_ports = tuple(port for port, (opened, _, _) in zip(ports, outcomes) if opened)
+    latencies = [latency for opened, latency, _ in outcomes if opened and latency is not None]
+    errors = [error for opened, _, error in outcomes if not opened and error]
 
     return PortProbe(
         host=host,
-        open_ports=tuple(open_ports),
-        latency_ms=round(best_ms, 1) if best_ms is not None else None,
-        error=None if open_ports else last_error,
+        open_ports=open_ports,
+        latency_ms=round(min(latencies), 1) if latencies else None,
+        error=None if open_ports else (errors[-1] if errors else None),
     )
 
 

@@ -14,6 +14,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from backend.controllers.scan_controller import get_scan_service as controller_get_scan_service
 from backend.controllers.scan_controller import router as scan_router
+from backend.controllers.scan_controller import shutdown_scan_pool
 from backend.models.scan_models import utc_now
 from backend.services.scan_service import InMemoryScanStore, ScanService
 
@@ -39,6 +40,7 @@ async def lifespan(app: FastAPI):
     """Log startup/shutdown events."""
     logger.info(f"FastAPI app started at {utc_now().isoformat()}")
     yield
+    shutdown_scan_pool()
     logger.info(f"FastAPI app shutdown at {utc_now().isoformat()}")
 
 
@@ -53,10 +55,17 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-# Add CORS middleware (allow all origins for dev; restrict in prod)
+# CORS only matters for a dev UI served from another port; production serves
+# UI and API from one origin behind nginx. Wildcard origins with credentials
+# would let any site drive the scanner from a logged-in browser.
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=[
+        "http://localhost:3000",
+        "http://127.0.0.1:3000",
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+    ],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],

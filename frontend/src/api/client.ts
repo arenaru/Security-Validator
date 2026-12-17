@@ -137,13 +137,24 @@ export const scanApi = {
     }
   },
 
-  // Get scan status and results
-  async getScanStatus(scanId: string): Promise<ScanStatusResponse> {
+  // Get scan status; results are optional so progress polls stay small
+  async getScanStatus(scanId: string, options: { includeResults?: boolean } = {}): Promise<ScanStatusResponse> {
     try {
-      const { data } = await client.get<ApiScanStatusResponse>(`/scans/${scanId}`)
+      const { data } = await client.get<ApiScanStatusResponse>(`/scans/${scanId}`, {
+        params: { include_results: options.includeResults ?? true },
+      })
       return normalizeStatusResponse(data)
     } catch (err) {
       throw toApiError(err, 'Gagal mengambil status scan.')
+    }
+  },
+
+  // Stop a queued or running scan so it frees its slot on the server
+  async cancelScan(scanId: string): Promise<void> {
+    try {
+      await client.post(`/scans/${scanId}/cancel`)
+    } catch (err) {
+      throw toApiError(err, 'Gagal membatalkan scan.')
     }
   },
 

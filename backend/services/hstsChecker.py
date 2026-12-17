@@ -1,90 +1,59 @@
+import re
+
 import requests
-import urllib3
-import concurrent.futures
 
-from backend.utils.target_resolver import build_target_candidates, REDIRECT_GUARD
+from backend.utils.http_fetch import fetch_page
+from backend.utils.parallel import non_empty, run_parallel
+from backend.utils.target_resolver import build_target_candidates
 
-# Disable SSL warnings for cleaner output
-urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+VULN_NAME_HSTS = "HTTP Strict Transport Security (HSTS) Policy Not Enabled"
+_MAX_AGE_RE = re.compile(r"max-age\s*=\s*\"?(\d+)\"?", re.IGNORECASE)
 
-# ============================
-# CONFIGURATION
-# ============================
-TIMEOUT = 10
-USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/115.0.0.0 Safari/537.36"
+
+def _row(url, status, detail, vuln_name=None):
+    return {"URL": url, "Status": status, "Detail": detail, "vuln_name": vuln_name}
+
+
+def evaluate_hsts(url, page):
+    """
+    Judge the Strict-Transport-Security header of the final response.
+
+    The status code is context, not a verdict: an API root answering 401 or a
+    site answering 404 still either sends HSTS or does not, and a missing
+    header is the finding either way.
+    """
+    code_note = f"(HTTP {page.status_code})"
+    if (page.url or url).lower().startswith("http://"):
+        # Browsers ignore HSTS received over plain HTTP, so even a header here protects nothing.
+        return _row(url, "INSECURE", f"{VULN_NAME_HSTS}: final page served over plain HTTP {code_note}", VULN_NAME_HSTS)
+    header = page.headers.get("Strict-Transport-Security")
+    if not header:
+        return _row(url, "INSECURE", f"{VULN_NAME_HSTS} {code_note}", VULN_NAME_HSTS)
+
+    match = _MAX_AGE_RE.search(header)
+    if match is None:
+        return _row(url, "INSECURE", f"HSTS header without a valid max-age: {header} {code_note}", VULN_NAME_HSTS)
+    if int(match.group(1)) == 0:
+        # max-age=0 tells browsers to forget the policy: HSTS deliberately off.
+        return _row(url, "INSECURE", f"HSTS disabled (max-age=0) {code_note}", VULN_NAME_HSTS)
+    return _row(url, "SECURE", header)
+
+
+def check_hsts(target):
+    last_error = None
+    for candidate in build_target_candidates(target):
+        try:
+            return evaluate_hsts(candidate, fetch_page(candidate))
+        except requests.exceptions.Timeout:
+            last_error = _row(candidate, "ERROR", "Connection Timeout")
+        except requests.exceptions.ConnectionError:
+            last_error = _row(candidate, "ERROR", "Connection Refused / Down")
+        except Exception as exc:
+            last_error = _row(candidate, "ERROR", str(exc)[:200])
+    return last_error or _row(target.strip(), "ERROR", "Unknown Error")
 
 
 def run_hsts_scan(targets, max_threads=20):
-    """
-    Fungsi utama untuk scanning HSTS yang dipanggil oleh scanner_engine.py.
-    Mengembalikan tuple (list_aman, list_vuln).
-    """
-    results_aman = []
-    results_gagal = []
-    
-    # Fungsi worker untuk 1 URL
-    def scan_single(url):
-        candidates = build_target_candidates(url)
-        headers = {'User-Agent': USER_AGENT}
-        last_error = None
-        last_not_found = None
-
-        for target in candidates:
-            try:
-                # allow_redirects=True PENTING: Header HSTS harus ada di final destination
-                r = requests.get(target, hooks=REDIRECT_GUARD, headers=headers, timeout=TIMEOUT, verify=False, allow_redirects=True)
-
-                if r.status_code == 404:
-                    last_not_found = f"{target} | NOT_FOUND | 404 | Not Found"
-                    continue
-
-                # Cek Header HSTS (Case Insensitive sudah di-handle requests.headers)
-                hsts = r.headers.get('Strict-Transport-Security')
-                if hsts:
-                    # Cek Robustness: max-age=0 artinya HSTS sengaja dimatikan
-                    if "max-age=0" in hsts.lower():
-                        return False, f"{target} | HTTP Strict Transport Security (HSTS) Policy Not Enabled"
-
-                    # Jika header HSTS ada, anggap valid terlepas dari status code
-                    return True, f"{target} | {hsts}"
-
-                if r.status_code not in (200, 302, 400):
-                    reason = r.reason or "Unexpected Response"
-                    return False, f"{target} | HTTP_STATUS | {r.status_code} | {reason}"
-
-                # [VULN] HSTS hilang sama sekali
-                return False, f"{target} | HTTP Strict Transport Security (HSTS) Policy Not Enabled"
-
-            # --- ERROR HANDLING ---
-            except requests.exceptions.Timeout:
-                last_error = f"{target} | ERROR | Connection Timeout"
-                continue
-            except requests.exceptions.ConnectionError:
-                last_error = f"{target} | ERROR | Connection Refused / Down"
-                continue
-            except Exception as e:
-                last_error = f"{target} | ERROR | {str(e)}"
-                continue
-
-        if last_not_found:
-            return False, last_not_found
-
-        return False, last_error if last_error else f"{url.strip()} | ERROR | Unknown Error"
-
-    # --- EKSEKUSI PARALLEL ---
-    with concurrent.futures.ThreadPoolExecutor(max_workers=max_threads) as executor:
-        # Submit task
-        futures = {executor.submit(scan_single, url): url for url in targets}
-        
-        # Collect result
-        for future in concurrent.futures.as_completed(futures):
-            is_secure, message = future.result()
-            
-            if is_secure:
-                results_aman.append(message)
-            else:
-                # Filter: Hanya masukkan ke list gagal jika itu benar-benar VULN atau ERROR
-                # Pesan format: "URL | PESAN"
-                results_gagal.append(message)
-            
-    return results_aman, results_gagal
+    """HSTS check for every target in parallel. Returns rows in input order."""
+    results = run_parallel(lambda target: check_hsts(target), non_empty(targets), max_threads)
+    return [r for r in results if r is not None]
