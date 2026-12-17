@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { ResultsTable } from './ResultsTable'
 import type { ModuleResult } from '../types'
@@ -20,33 +20,9 @@ const urlsInOrder = () =>
   screen.getAllByRole('link').map((link) => link.textContent)
 
 describe('ResultsTable', () => {
-  it('copies the row that was ticked while a filter is active', () => {
-    const writeText = vi.fn().mockResolvedValue(undefined)
-    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
-    render(<ResultsTable results={cookies} />)
-
-    fireEvent.change(screen.getByPlaceholderText('Filter'), { target: { value: 'b.test' } })
-    fireEvent.click(screen.getByLabelText('Select https://b.test'))
-    fireEvent.click(screen.getByTitle('Salin URL yang dicentang'))
-
-    expect(writeText).toHaveBeenCalledWith('https://b.test')
-  })
-
-  it('select-all only ticks the rows that are visible', () => {
-    render(<ResultsTable results={cookies} />)
-    const filter = screen.getByPlaceholderText('Filter')
-
-    fireEvent.change(filter, { target: { value: 'b.test' } })
-    fireEvent.click(screen.getByLabelText('Pilih semua baris'))
-    fireEvent.change(filter, { target: { value: '' } })
-
-    expect((screen.getByLabelText('Select https://a.test') as HTMLInputElement).checked).toBe(false)
-    expect((screen.getByLabelText('Select https://b.test') as HTMLInputElement).checked).toBe(true)
-  })
-
   it('flags and sorts a VULNERABLE row as insecure', () => {
     render(<ResultsTable results={cookies} />)
-    expect(screen.queryByTitle('Ada temuan insecure')).not.toBeNull()
+    expect(screen.getByRole('tab', { name: /has insecure findings/ })).toBeTruthy()
 
     fireEvent.click(screen.getByRole('button', { name: 'Status' }))
     expect(urlsInOrder()).toEqual(['https://b.test', 'https://a.test'])
@@ -59,5 +35,29 @@ describe('ResultsTable', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Status Code' }))
     expect(urlsInOrder()).toEqual(['https://200.test', 'https://404.test', 'https://na.test'])
+  })
+
+  it('labels rows with one severity vocabulary and keeps the module word as a tooltip', () => {
+    render(<ResultsTable results={cookies} />)
+    expect(screen.getByTitle('Reported as: Vulnerable').textContent).toBe('Insecure')
+  })
+
+  it('moves between module tabs with the arrow keys', () => {
+    const results = {
+      'Cookie Secure Flag': cookies['Cookie Secure Flag'],
+      'HSTS Security Check': [row('https://c.test', 'secure', { Status: 'SECURE' })],
+    }
+    render(<ResultsTable results={results} />)
+    const first = screen.getByRole('tab', { name: /HSTS Security Check/ })
+    // Form order, not finish order: HSTS comes before the cookie checks
+    expect(first.getAttribute('aria-selected')).toBe('true')
+
+    fireEvent.keyDown(first, { key: 'ArrowRight' })
+
+    const second = screen.getByRole('tab', { name: /Cookie Secure Flag/ })
+    expect(second.getAttribute('aria-selected')).toBe('true')
+    expect(document.activeElement).toBe(second)
+    expect(second.getAttribute('tabindex')).toBe('0')
+    expect(first.getAttribute('tabindex')).toBe('-1')
   })
 })

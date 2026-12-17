@@ -133,7 +133,7 @@ export const scanApi = {
       const { data } = await client.post<ApiScanAcceptedResponse>('/scans', request)
       return normalizeAcceptedResponse(data)
     } catch (err) {
-      throw toApiError(err, 'Gagal memulai proses scan.')
+      throw toApiError(err, 'Failed to start the scan.')
     }
   },
 
@@ -145,7 +145,7 @@ export const scanApi = {
       })
       return normalizeStatusResponse(data)
     } catch (err) {
-      throw toApiError(err, 'Gagal mengambil status scan.')
+      throw toApiError(err, 'Failed to get the scan status.')
     }
   },
 
@@ -154,7 +154,7 @@ export const scanApi = {
     try {
       await client.post(`/scans/${scanId}/cancel`)
     } catch (err) {
-      throw toApiError(err, 'Gagal membatalkan scan.')
+      throw toApiError(err, 'Failed to cancel the scan.')
     }
   },
 
@@ -166,7 +166,7 @@ export const scanApi = {
       })
       return data
     } catch (err) {
-      throw toApiError(err, 'Gagal mengunduh laporan.')
+      throw toApiError(err, 'Failed to download the report.')
     }
   },
 }

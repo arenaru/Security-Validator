@@ -91,7 +91,7 @@ export const MODULE_CATEGORIES: ModuleCategoryDef[] = [
   {
     id: 'ssl-tls',
     title: 'SSL / TLS',
-    description: 'Sertifikat SSL, hostname mismatch, dan protokol usang (SSLv3, TLS 1.0/1.1)',
+    description: 'SSL certificate, hostname mismatch and outdated protocols (SSLv3, TLS 1.0/1.1)',
     icon: 'Shield',
     modules: [
       'SSL Certificate Check',
@@ -104,7 +104,7 @@ export const MODULE_CATEGORIES: ModuleCategoryDef[] = [
   {
     id: 'web-headers',
     title: 'Web & headers',
-    description: 'Response code server, HSTS, dan missing security headers (CSP, X-Frame, dll.)',
+    description: 'Server response code, HSTS and missing security headers (CSP, X-Frame, etc.)',
     icon: 'Globe',
     modules: [
       'Response Code Check',
@@ -115,7 +115,7 @@ export const MODULE_CATEGORIES: ModuleCategoryDef[] = [
   {
     id: 'cookies',
     title: 'Cookie & session',
-    description: 'Proteksi flag Secure dan HttpOnly pada cookies untuk mencegah XSS & man-in-the-middle',
+    description: 'Secure and HttpOnly cookie flags against XSS and man-in-the-middle',
     icon: 'Cookie',
     modules: [
       'Cookie Secure Flag',
@@ -125,7 +125,7 @@ export const MODULE_CATEGORIES: ModuleCategoryDef[] = [
   {
     id: 'framework-leaks',
     title: 'Framework & info leak',
-    description: 'Deteksi debug mode bocor (Laravel, Node.js), versi PHP terekspos, dan lookup IP',
+    description: 'Exposed debug mode (Laravel, Node.js), disclosed PHP version and IP lookup',
     icon: 'Server',
     modules: [
       'Laravel Debug Mode',
@@ -147,15 +147,15 @@ export interface ScanPreset {
 export const SCAN_PRESETS: ScanPreset[] = [
   {
     id: 'full',
-    name: 'Lengkap',
-    badge: `${MODULE_NAMES.length} modul`,
-    description: 'Pemeriksaan keamanan lengkap seluruh modul',
+    name: 'Full',
+    badge: `${MODULE_NAMES.length} modules`,
+    description: 'Full security check with every module',
     modules: [...MODULE_NAMES],
   },
   ...MODULE_CATEGORIES.map((cat): ScanPreset => ({
     id: cat.id,
     name: cat.title,
-    badge: `${cat.modules.length} modul`,
+    badge: `${cat.modules.length} modules`,
     description: cat.description,
     modules: [...cat.modules],
   })),

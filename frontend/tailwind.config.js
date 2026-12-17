@@ -21,7 +21,7 @@ export default {
         fg: {
           DEFAULT: "#ededed", // primary text
           2: "#a1a1a6", // secondary text
-          3: "#85858b", // muted text, icons, meta
+          3: "#939399", // muted text, icons, meta (4.5:1 even on ink-700)
         },
         // One accent. `fill` is dark enough for white text (4.5:1); `DEFAULT` is for ink, rings, selection
         accent: {

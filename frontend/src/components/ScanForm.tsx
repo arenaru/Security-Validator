@@ -8,7 +8,6 @@ import {
   Globe,
   Loader2,
   Lock,
-  RotateCcw,
   Server,
   Trash2,
   Upload,
@@ -29,6 +28,9 @@ import {
   type SkippedEntry,
   type SkipReason,
 } from '../utils/targetImport'
+import { plural } from '../utils/plural'
+import { rovingKeyDown } from '../utils/roving'
+import { checkTargets } from '../utils/targets'
 
 interface ImportStatus {
   tone: 'success' | 'warning' | 'error'
@@ -37,29 +39,29 @@ interface ImportStatus {
 }
 
 const SKIP_LABELS: Record<SkipReason, string> = {
-  duplicate: 'Duplikat',
-  status: 'Status tidak aktif',
-  group: 'Baris grup / apex',
-  reference: 'Situs referensi',
-  invalid: 'Bukan host valid',
+  duplicate: 'Duplicate',
+  status: 'Inactive status',
+  group: 'Group / apex row',
+  reference: 'Reference site',
+  invalid: 'Not a valid host',
 }
 
-/** Max entries listed per skip reason; the rest are summarized as "+N lainnya". */
+/** Max entries listed per skip reason; the rest are summarized as "+N more". */
 const MAX_SKIPPED_SHOWN = 20
 
 /** Build the status line shown under the textarea after a file import. */
 function describeImport(fileName: string, result: ImportResult): ImportStatus {
   if (result.hosts.length === 0) {
-    return { tone: 'error', message: `Tidak ada target yang ditemukan di ${fileName}.`, skipped: result.skipped }
+    return { tone: 'error', message: `No targets found in ${fileName}.`, skipped: result.skipped }
   }
 
-  let message = `${result.hosts.length} target diimpor dari ${result.format.label}.`
+  let message = `${plural(result.hosts.length, 'target')} imported from ${result.format.label}.`
   const warnings: string[] = []
-  if (result.isGeneric) warnings.push('Target dideteksi otomatis, mohon periksa daftar sebelum scan.')
-  if (result.exceedsLimit) warnings.push(`Melebihi batas ${MAX_TARGETS_PER_SCAN} target per scan.`)
+  if (result.isGeneric) warnings.push('Targets were detected automatically; check the list before scanning.')
+  if (result.exceedsLimit) warnings.push(`Exceeds the limit of ${MAX_TARGETS_PER_SCAN} targets per scan.`)
   else if (result.hosts.length > TARGET_BATCH_SIZE) {
     const batches = Math.ceil(result.hosts.length / TARGET_BATCH_SIZE)
-    warnings.push(`Akan diproses bertahap dalam ${batches} batch (${TARGET_BATCH_SIZE} target per batch).`)
+    warnings.push(`Will run in ${batches} ${batches === 1 ? 'batch' : 'batches'} (${TARGET_BATCH_SIZE} targets per batch).`)
   }
   if (warnings.length) message += ` ${warnings.join(' ')}`
 
@@ -73,7 +75,7 @@ function SkippedList({ entries }: { entries: SkippedEntry[] }) {
 
   return (
     <details className="text-xs text-fg-2 mt-2">
-      <summary className="cursor-pointer rounded hover:text-fg focus-ring">Lihat {entries.length} entri yang dilewati</summary>
+      <summary className="cursor-pointer rounded hover:text-fg focus-ring">Show {entries.length} skipped {entries.length === 1 ? 'entry' : 'entries'}</summary>
       <dl className="mt-2 space-y-2 pl-3 border-l border-white/[0.08]">
         {[...groups].map(([reason, items]) => (
           <div key={reason}>
@@ -85,7 +87,7 @@ function SkippedList({ entries }: { entries: SkippedEntry[] }) {
                 .slice(0, MAX_SKIPPED_SHOWN)
                 .map(item => (item.detail ? `${item.value} (${item.detail})` : item.value))
                 .join(', ')}
-              {items.length > MAX_SKIPPED_SHOWN && ` +${items.length - MAX_SKIPPED_SHOWN} lainnya`}
+              {items.length > MAX_SKIPPED_SHOWN && ` +${items.length - MAX_SKIPPED_SHOWN} more`}
             </dd>
           </div>
         ))}
@@ -96,10 +98,10 @@ function SkippedList({ entries }: { entries: SkippedEntry[] }) {
 
 function describeImportError(error: unknown): string {
   if (error instanceof TargetImportError) {
-    if (error.code === 'too-large') return 'File terlalu besar (maksimal 50 MB).'
-    if (error.code === 'binary') return 'File biner (mis. PDF) belum didukung. Gunakan ekspor HTML, XML, JSON, CSV, TXT, atau DOCX.'
+    if (error.code === 'too-large') return 'File too large (max 50 MB).'
+    if (error.code === 'binary') return 'Binary files (e.g. PDF) are not supported. Export as HTML, XML, JSON, CSV, TXT or DOCX.'
   }
-  return 'Gagal membaca file.'
+  return 'Could not read the file.'
 }
 
 interface ScanFormProps {
@@ -110,7 +112,6 @@ interface ScanFormProps {
   // What the server accepted for the current scan (after dedupe and validation)
   scanTargets?: string[]
   scanModuleCount?: number
-  onResetScan?: () => void
 }
 
 export function ScanForm({
@@ -120,7 +121,6 @@ export function ScanForm({
   hasResults = false,
   scanTargets,
   scanModuleCount,
-  onResetScan,
 }: ScanFormProps) {
   const [targetsInput, setTargetsInput] = useState('')
   // Default to Full Audit (all modules selected)
@@ -130,16 +130,20 @@ export function ScanForm({
 
   const [importStatus, setImportStatus] = useState<ImportStatus | null>(null)
   const [isImporting, setIsImporting] = useState(false)
+  // Shown next to the field it is about, after a submit attempt
+  const [formError, setFormError] = useState<{ field: 'targets' | 'modules'; message: string } | null>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
+  const textareaRef = useRef<HTMLTextAreaElement>(null)
+  const firstModuleRef = useRef<HTMLInputElement>(null)
 
   const formId = useId()
   const fileInputId = `${formId}-file`
   const importStatusId = `${formId}-import-status`
+  const targetsHintId = `${formId}-targets-hint`
+  const targetsErrorId = `${formId}-targets-error`
+  const modulesErrorId = `${formId}-modules-error`
 
-  const validTargets = targetsInput
-    .split(/\r?\n/)
-    .map(t => t.trim())
-    .filter(Boolean)
+  const { targets: validTargets, rejected } = checkTargets(targetsInput)
 
   const detectActivePreset = (modules: string[]): string => {
     if (modules.length === MODULE_NAMES.length) return 'full'
@@ -152,6 +156,7 @@ export function ScanForm({
   const handleApplyPreset = (preset: ScanPreset) => {
     setActivePreset(preset.id)
     setSelectedModules([...preset.modules])
+    if (formError?.field === 'modules') setFormError(null)
   }
 
   const handleModuleToggle = (module: string) => {
@@ -160,6 +165,7 @@ export function ScanForm({
       setActivePreset(detectActivePreset(next))
       return next
     })
+    if (formError?.field === 'modules') setFormError(null)
   }
 
   const handleCategoryToggle = (categoryModules: readonly string[]) => {
@@ -172,12 +178,14 @@ export function ScanForm({
     }
     setActivePreset(detectActivePreset(next))
     setSelectedModules(next)
+    if (formError?.field === 'modules') setFormError(null)
   }
 
   const handleLoadSample = () => {
     // Reserved names only (RFC 2606): the demo must never probe a real third party
     setTargetsInput('example.com\nexample.org')
     setImportStatus(null)
+    setFormError(null)
   }
 
   const handleClearTargets = () => {
@@ -209,14 +217,21 @@ export function ScanForm({
     e.preventDefault()
 
     if (!validTargets.length) {
-      alert('Silakan masukkan minimal 1 target domain atau URL')
+      setFormError({
+        field: 'targets',
+        message: rejected.length ? 'None of the lines can be scanned; fix the lines listed below' : 'Add at least one domain or URL',
+      })
+      textareaRef.current?.focus()
       return
     }
 
     if (!selectedModules.length) {
-      alert('Silakan pilih minimal 1 modul pemeriksaan keamanan')
+      setFormError({ field: 'modules', message: 'Pick at least one module' })
+      firstModuleRef.current?.focus()
       return
     }
+
+    setFormError(null)
 
     // Auto collapse form when scan starts
     setCollapsed(true)
@@ -237,34 +252,23 @@ export function ScanForm({
       <div className="card px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="min-w-0 space-y-0.5">
           <div className="flex items-baseline gap-3 flex-wrap">
-            <span className="text-sm font-medium text-fg">{shownTargets.length} target dipindai</span>
+            <span className="text-sm font-medium text-fg">{plural(shownTargets.length, 'target')} scanned</span>
             <span className="text-xs text-fg-3 tabular-nums">
-              {shownModuleCount} dari {MODULE_NAMES.length} modul
+              {shownModuleCount} of {plural(MODULE_NAMES.length, 'module')}
             </span>
           </div>
           <p className="text-xs text-fg-2 font-mono truncate max-w-xl">
             {shownTargets.slice(0, 3).join(', ')}
-            {shownTargets.length > 3 ? ` +${shownTargets.length - 3} lainnya` : ''}
+            {shownTargets.length > 3 ? ` +${shownTargets.length - 3} more` : ''}
           </p>
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
           <button type="button" onClick={() => setCollapsed(false)} className="btn-secondary">
-            Ubah target / modul
+            Edit targets / modules
             <ChevronDown size={16} className="text-fg-3" aria-hidden="true" />
           </button>
 
-          {onResetScan && (
-            <button
-              type="button"
-              onClick={onResetScan}
-              className="btn-link h-8 px-2"
-              title="Reset dan mulai pengujian baru"
-            >
-              <RotateCcw size={14} aria-hidden="true" />
-              Scan baru
-            </button>
-          )}
         </div>
       </div>
     )
@@ -277,13 +281,12 @@ export function ScanForm({
     <form onSubmit={handleSubmit} className="card">
       <div className="flex items-start justify-between gap-4 px-6 pt-5 pb-4 border-b border-white/[0.08]">
         <div className="space-y-1">
-          <h2 className="text-base font-medium text-fg">Konfigurasi scan</h2>
-          <p className="text-[13px] text-fg-2">Target dan modul yang akan diuji</p>
+          <h2 className="text-base font-medium text-fg">Scan setup</h2>
         </div>
 
         {(hasResults || isScanning) && (
           <button type="button" onClick={() => setCollapsed(true)} className="btn-link">
-            Tutup panel
+            Hide panel
             <ChevronUp size={14} aria-hidden="true" />
           </button>
         )}
@@ -292,11 +295,11 @@ export function ScanForm({
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 p-6">
         {/* Targets */}
         <div className="lg:col-span-5 flex flex-col gap-3">
-          <div className="flex items-center justify-between gap-3 h-6">
+          <div className="flex items-center justify-between gap-3 min-h-8">
             <label htmlFor={formId} className="field-label">
               Target
             </label>
-            <div className="flex items-center gap-4">
+            <div className="flex items-center gap-1">
               <input
                 ref={fileInputRef}
                 id={fileInputId}
@@ -313,48 +316,80 @@ export function ScanForm({
                 disabled={isImporting}
                 aria-describedby={importStatus ? importStatusId : undefined}
                 className="btn-link"
-                title="Impor target dari laporan scanner (Acunetix, Burp, Nessus, Nmap, ZAP, atau file teks)"
+                title="Import targets from a scanner report (Acunetix, Burp, Nessus, Nmap, ZAP, or a text file)"
               >
                 {isImporting ? <Loader2 size={14} className="animate-spin" aria-hidden="true" /> : <Upload size={14} aria-hidden="true" />}
-                {isImporting ? 'Mengimpor' : 'Impor file'}
+                {isImporting ? 'Importing' : 'Import file'}
               </button>
               <button
                 type="button"
                 onClick={handleLoadSample}
                 className="btn-link"
-                title="Isi dengan contoh domain demo"
+                title="Fill in demo domains"
               >
-                Contoh
+                Example
               </button>
               {targetsInput && (
                 <button
                   type="button"
                   onClick={handleClearTargets}
                   className="btn-link hover:text-sev-insecure"
-                  title="Kosongkan daftar target"
+                  title="Clear the target list"
                 >
                   <Trash2 size={14} aria-hidden="true" />
-                  Kosongkan
+                  Clear
                 </button>
               )}
             </div>
           </div>
 
           <textarea
+            ref={textareaRef}
             id={formId}
             value={targetsInput}
-            onChange={(e) => setTargetsInput(e.target.value)}
+            onChange={(e) => {
+              setTargetsInput(e.target.value)
+              if (formError?.field === 'targets') setFormError(null)
+            }}
             placeholder={`example.com\nhttps://api.domain.id\nsubdomain.target.org`}
             rows={8}
-            className="input-field flex-1 font-mono text-xs leading-5 resize-y min-h-[160px]"
+            aria-invalid={formError?.field === 'targets' || undefined}
+            aria-describedby={[targetsHintId, formError?.field === 'targets' ? targetsErrorId : null].filter(Boolean).join(' ')}
+            className="input-field flex-1 font-mono text-base sm:text-xs leading-5 resize-y min-h-[160px]"
           />
 
-          <div className="flex items-center justify-between text-xs">
-            <span className="text-fg-3">Satu domain atau URL per baris</span>
+          {formError?.field === 'targets' && (
+            <p id={targetsErrorId} role="alert" className="flex items-center gap-2 text-xs text-sev-insecure">
+              <AlertTriangle size={14} className="shrink-0" aria-hidden="true" />
+              {formError.message}
+            </p>
+          )}
+
+          <div id={targetsHintId} className="flex items-center justify-between text-xs">
+            <span className="text-fg-3">One domain or URL per line</span>
             <span className={`font-mono tabular-nums ${validTargets.length > 0 ? 'text-fg' : 'text-fg-3'}`}>
-              {validTargets.length} target
+              {plural(validTargets.length, 'target')}
             </span>
           </div>
+
+          {rejected.length > 0 && (
+            <div className="rounded-lg border border-sev-warning/30 bg-ink-950 px-3 py-2 text-xs">
+              <p className="flex items-center gap-2 font-medium text-fg">
+                <AlertTriangle size={14} className="shrink-0 text-sev-warning" aria-hidden="true" />
+                {rejected.length === 1 ? '1 line won\'t be scanned' : `${rejected.length} lines won't be scanned`}
+              </p>
+              <ul className="mt-1.5 space-y-1 pl-6">
+                {rejected.slice(0, MAX_SKIPPED_SHOWN).map((entry, index) => (
+                  <li key={`${entry.line}-${index}`} className="text-fg-2">
+                    <span className="font-mono text-fg break-all">{entry.line}</span> {entry.reason}
+                  </li>
+                ))}
+                {rejected.length > MAX_SKIPPED_SHOWN && (
+                  <li className="text-fg-3">+{rejected.length - MAX_SKIPPED_SHOWN} more</li>
+                )}
+              </ul>
+            </div>
+          )}
 
           <div id={importStatusId} role="status" aria-live="polite">
             {importStatus && (
@@ -377,20 +412,25 @@ export function ScanForm({
             <div className="flex items-center justify-between h-6">
               <span className="field-label">Preset</span>
               <span className="font-mono text-xs text-fg-3 tabular-nums">
-                {selectedModules.length}/{MODULE_NAMES.length} modul
+                {selectedModules.length}/{plural(MODULE_NAMES.length, 'module')}
               </span>
             </div>
 
-            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2" role="radiogroup" aria-label="Preset">
-              {SCAN_PRESETS.map((preset) => {
+            <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-5 gap-2" role="radiogroup" aria-label="Preset">
+              {SCAN_PRESETS.map((preset, index) => {
                 const isSelected = activePreset === preset.id
+                const selectedIndex = SCAN_PRESETS.findIndex((item) => item.id === activePreset)
+                // One Tab stop: the selected preset, or the first one when the modules form a custom set
+                const isTabStop = selectedIndex === -1 ? index === 0 : isSelected
                 return (
                   <button
                     key={preset.id}
                     type="button"
                     role="radio"
                     aria-checked={isSelected}
+                    tabIndex={isTabStop ? 0 : -1}
                     onClick={() => handleApplyPreset(preset)}
+                    onKeyDown={(event) => rovingKeyDown(event, SCAN_PRESETS, index, handleApplyPreset)}
                     className={`focus-ring rounded-lg border px-3 py-2 text-left transition-colors duration-150 ease-out ${
                       isSelected
                         ? 'bg-ink-800 border-accent/60 text-fg'
@@ -398,7 +438,7 @@ export function ScanForm({
                     }`}
                   >
                     <span className="block text-[13px] font-medium">{preset.name}</span>
-                    <span className="block text-xs text-fg-3 mt-0.5">{preset.badge}</span>
+                    <span className="block text-xs text-fg-2 mt-0.5">{preset.badge}</span>
                   </button>
                 )
               })}
@@ -406,10 +446,16 @@ export function ScanForm({
           </div>
 
           <div className="space-y-3">
-            <span className="field-label block">Modul</span>
+            <span className="field-label block">Modules</span>
+            {formError?.field === 'modules' && (
+              <p id={modulesErrorId} role="alert" className="flex items-center gap-2 text-xs text-sev-insecure">
+                <AlertTriangle size={14} className="shrink-0" aria-hidden="true" />
+                {formError.message}
+              </p>
+            )}
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              {MODULE_CATEGORIES.map((cat) => {
+              {MODULE_CATEGORIES.map((cat, categoryIndex) => {
                 const categorySelectedCount = cat.modules.filter((m) => selectedModules.includes(m)).length
                 const isAllSelected = categorySelectedCount === cat.modules.length
                 const isNoneSelected = categorySelectedCount === 0
@@ -437,18 +483,20 @@ export function ScanForm({
                     </div>
 
                     <div className="px-3 py-2">
-                      {cat.modules.map((moduleName) => (
+                      {cat.modules.map((moduleName, moduleIndex) => (
                         <label
                           key={moduleName}
-                          className="flex items-center gap-2 h-7 text-xs text-fg-2 hover:text-fg cursor-pointer select-none transition-colors duration-150 ease-out"
+                          className="flex items-center gap-2 min-h-8 py-1 text-xs leading-4 text-fg-2 hover:text-fg cursor-pointer select-none transition-colors duration-150 ease-out"
                         >
                           <input
+                            ref={categoryIndex === 0 && moduleIndex === 0 ? firstModuleRef : undefined}
                             type="checkbox"
                             checked={selectedModules.includes(moduleName)}
                             onChange={() => handleModuleToggle(moduleName)}
+                            aria-describedby={formError?.field === 'modules' ? modulesErrorId : undefined}
                             className="checkbox"
                           />
-                          <span className="truncate">{moduleName}</span>
+                          <span>{moduleName}</span>
                         </label>
                       ))}
                     </div>
@@ -460,24 +508,22 @@ export function ScanForm({
         </div>
       </div>
 
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 px-6 py-4 border-t border-white/[0.08]">
-        <p className="text-xs text-fg-3">Setiap modul dijalankan paralel terhadap semua target</p>
-
+      <div className="flex justify-end px-6 py-4 border-t border-white/[0.08]">
         <button
           type="submit"
-          disabled={isLoading || isScanning || validTargets.length === 0 || selectedModules.length === 0}
+          disabled={isLoading || isScanning}
           className="btn-primary h-10 px-5"
         >
           {isLoading || isScanning ? (
             <>
               <Loader2 size={16} className="animate-spin" aria-hidden="true" />
-              <span>{isLoading ? 'Menyiapkan scan' : 'Scan berjalan'}</span>
+              <span>{isLoading ? 'Preparing scan' : 'Scan running'}</span>
             </>
           ) : (
             <span>
-              Mulai uji keamanan
+              Start security scan
               <span className="ml-2 font-mono text-xs text-white/70 tabular-nums">
-                {validTargets.length} target · {selectedModules.length} modul
+                {plural(validTargets.length, 'target')} · {plural(selectedModules.length, 'module')}
               </span>
             </span>
           )}

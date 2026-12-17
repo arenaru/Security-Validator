@@ -152,7 +152,7 @@ export function filterNoise(rawTargets: string[]): ParserOutput {
 
 export const genericParser: TargetParser = {
   id: 'generic',
-  label: 'Deteksi Umum',
+  label: 'Generic detection',
 
   canParse() {
     return true

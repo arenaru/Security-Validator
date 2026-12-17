@@ -12,7 +12,25 @@ import { ScanForm } from './components/ScanForm'
 import { ProgressBar } from './components/ProgressBar'
 import { ResultsTable } from './components/ResultsTable'
 import { StatusDot } from './components/StatusDot'
+import { TargetOverview } from './components/TargetOverview'
+import { PrintReport } from './components/PrintReport'
+import { rovingKeyDown } from './utils/roving'
 import type { ScanStatusResponse } from './types'
+
+type ResultsView = 'target' | 'module'
+
+const RESULTS_VIEWS: { id: ResultsView; label: string }[] = [
+  { id: 'target', label: 'By target' },
+  { id: 'module', label: 'By module' },
+]
+
+const STATUS_TITLE: Record<ScanStatusResponse['status'], string> = {
+  pending: 'Queued',
+  running: 'Scanning',
+  done: 'Done',
+  partial: 'Partially done',
+  failed: 'Failed',
+}
 
 function App() {
   const [scanId, setScanId] = useState<string | null>(null)
@@ -21,11 +39,24 @@ function App() {
   const [isDownloading, setIsDownloading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [connectionLost, setConnectionLost] = useState(false)
+  const [resultsView, setResultsView] = useState<ResultsView>('target')
 
   const isScanning = scanStatus?.status === 'running' || scanStatus?.status === 'pending'
   const isFinished = scanStatus?.status === 'done' || scanStatus?.status === 'partial' || scanStatus?.status === 'failed'
   // The server only builds a report for scans that produced results
   const canDownload = scanStatus?.status === 'done' || scanStatus?.status === 'partial'
+
+  // Long scans run in a background tab: show progress and the outcome in the tab title
+  useEffect(() => {
+    const base = 'SecVal'
+    if (!scanStatus) {
+      document.title = base
+    } else if (scanStatus.status === 'pending' || scanStatus.status === 'running') {
+      document.title = `${Math.round(scanStatus.progress.percent)}% · ${base}`
+    } else {
+      document.title = `${STATUS_TITLE[scanStatus.status]} · ${base}`
+    }
+  }, [scanStatus])
 
   // Poll scan status. Each request is scheduled only after the previous one
   // settles, and anything that resolves after cleanup is ignored. Polls ask
@@ -59,7 +90,7 @@ function App() {
         if (cancelled) return
         console.error('Error polling scan status:', err)
         if (err instanceof ApiError && err.status === 404) {
-          setError('Scan tidak ditemukan di server (server di-restart atau hasil sudah kedaluwarsa). Jalankan scan ulang.')
+          setError('Scan not found on the server (the server restarted or the results expired). Run the scan again.')
           setConnectionLost(false)
           setScanStatus((previous) => previous && { ...previous, status: 'failed' })
           return
@@ -113,7 +144,7 @@ function App() {
         skippedTargets: [],
       })
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Gagal memulai proses scan'
+      const message = err instanceof Error ? err.message : 'Failed to start the scan'
       setError(message)
       console.error('Error starting scan:', err)
     } finally {
@@ -123,7 +154,7 @@ function App() {
 
   const handleResetScan = () => {
     if (isScanning) {
-      if (!window.confirm('Scan masih berjalan. Hentikan dan mulai baru? Hasil yang sudah ada akan hilang.')) {
+      if (!window.confirm('A scan is still running. Stop it and start a new one? Results so far will be lost.')) {
         return
       }
       // Free the server slot; a failure here only means the scan finishes on its own
@@ -152,7 +183,8 @@ function App() {
       window.URL.revokeObjectURL(url)
     } catch (err) {
       console.error('Error downloading report:', err)
-      alert('Laporan Excel belum siap atau gagal diunduh')
+      // The client error already carries the server's reason when there is one
+      setError(err instanceof Error && err.message ? err.message : 'The Excel report could not be downloaded')
     } finally {
       setIsDownloading(false)
     }
@@ -165,13 +197,12 @@ function App() {
   const hasResults = Boolean(scanStatus?.results && Object.keys(scanStatus.results).length > 0)
 
   return (
-    <div className="min-h-screen flex flex-col bg-ink-900 text-fg font-sans">
-      <header className="h-14 border-b border-white/[0.08] bg-ink-900 sticky top-0 z-50">
+    <div className="min-h-screen flex flex-col bg-ink-900 text-fg font-sans print:bg-white print:text-black">
+      <header className="h-14 border-b border-white/[0.08] bg-ink-900 sticky top-0 z-50 no-print">
         <div className="max-w-[96rem] mx-auto h-full px-4 sm:px-8 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3 min-w-0">
             <Shield size={18} className="text-fg-2 shrink-0" aria-hidden="true" />
             <h1 className="text-base font-medium text-fg">SecVal</h1>
-            <span className="hidden sm:inline text-[13px] text-fg-3 truncate">Penilaian keamanan aplikasi web</span>
           </div>
 
           <div className="flex items-center gap-2 no-print">
@@ -181,38 +212,39 @@ function App() {
                   type="button"
                   onClick={handlePrint}
                   className="btn-secondary"
-                  title="Cetak atau simpan laporan ke PDF"
+                  title="Print or save the report as PDF"
                 >
                   <Printer size={16} className="text-fg-2" aria-hidden="true" />
-                  <span className="hidden sm:inline">Cetak / PDF</span>
+                  <span className="hidden sm:inline">Print / PDF</span>
                 </button>
 
                 <button
                   type="button"
                   onClick={handleDownloadReport}
                   disabled={isDownloading || !canDownload}
-                  className="btn-primary h-8 px-3 text-[13px]"
-                  title="Unduh laporan lengkap format Microsoft Excel (.xlsx)"
+                  className="btn-primary h-10 sm:h-8 px-3 text-[13px]"
+                  title="Download the full report as Excel (.xlsx)"
                 >
                   {isDownloading ? (
                     <Loader2 size={16} className="animate-spin" aria-hidden="true" />
                   ) : (
                     <Download size={16} aria-hidden="true" />
                   )}
-                  <span className="hidden sm:inline">{isDownloading ? 'Mengunduh' : 'Unduh Excel'}</span>
+                  <span className="hidden sm:inline">{isDownloading ? 'Downloading' : 'Download Excel'}</span>
                 </button>
               </>
             )}
 
-            {isFinished && (
+            {/* The one place to start over; while a scan runs it also stops it (after a confirm) */}
+            {(isFinished || isScanning) && (
               <button
                 type="button"
                 onClick={handleResetScan}
                 className="btn-secondary"
-                title="Reset dan mulai pengujian baru"
+                title={isScanning ? 'Stop this scan and start a new one' : 'Start a new scan'}
               >
                 <RotateCcw size={16} className="text-fg-2" aria-hidden="true" />
-                <span className="hidden sm:inline">Scan baru</span>
+                <span className="hidden sm:inline">New scan</span>
               </button>
             )}
           </div>
@@ -224,7 +256,7 @@ function App() {
           <div role="alert" className="card px-4 py-3 flex items-start gap-3 text-[13px]">
             <AlertTriangle size={16} className="text-sev-insecure shrink-0 mt-0.5" aria-hidden="true" />
             <div className="space-y-0.5">
-              <p className="font-medium text-fg">Gagal</p>
+              <p className="font-medium text-fg">Error</p>
               <p className="text-fg-2">{error}</p>
             </div>
           </div>
@@ -233,7 +265,7 @@ function App() {
         {connectionLost && (
           <div role="status" className="card px-4 py-3 flex items-center gap-3 text-[13px] text-fg-2">
             <Loader2 size={14} className="animate-spin text-sev-warning shrink-0" aria-hidden="true" />
-            Koneksi ke server terputus, mencoba lagi
+            Lost connection to the server, retrying
           </div>
         )}
 
@@ -245,7 +277,6 @@ function App() {
             hasResults={hasResults}
             scanTargets={scanStatus?.targets}
             scanModuleCount={scanStatus?.modules.length}
-            onResetScan={handleResetScan}
           />
         </section>
 
@@ -255,33 +286,69 @@ function App() {
               progress={scanStatus.progress}
               status={scanStatus.status}
               scanId={scanStatus.scanId}
-              onReset={handleResetScan}
             />
           </section>
         )}
 
-        {hasResults && (
-          <section className="space-y-4 pt-2">
-            <h2 className="text-lg font-medium text-fg no-print">Hasil</h2>
-            {scanStatus?.results && <ResultsTable results={scanStatus.results} />}
-          </section>
+        {hasResults && scanStatus?.results && (
+          <>
+            <section className="space-y-4 pt-2 print:hidden">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <h2 className="text-lg font-medium text-fg">Results</h2>
+                <div className="inline-flex rounded-lg border border-white/[0.08] bg-ink-950 p-0.5" role="tablist" aria-label="Results view">
+                  {RESULTS_VIEWS.map((view, index) => {
+                    const isActive = resultsView === view.id
+                    return (
+                      <button
+                        key={view.id}
+                        id={`results-view-${view.id}`}
+                        type="button"
+                        role="tab"
+                        aria-selected={isActive}
+                        aria-controls="results-view-panel"
+                        tabIndex={isActive ? 0 : -1}
+                        onClick={() => setResultsView(view.id)}
+                        onKeyDown={(event) => rovingKeyDown(event, RESULTS_VIEWS, index, (item) => setResultsView(item.id))}
+                        className={`focus-ring h-9 sm:h-7 rounded-md px-3 text-[13px] transition-colors duration-150 ease-out ${
+                          isActive ? 'bg-ink-800 text-fg' : 'text-fg-2 hover:text-fg'
+                        }`}
+                      >
+                        {view.label}
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
+              <div id="results-view-panel" role="tabpanel" aria-labelledby={`results-view-${resultsView}`}>
+                {resultsView === 'target' ? (
+                  <TargetOverview results={scanStatus.results} />
+                ) : (
+                  <ResultsTable results={scanStatus.results} />
+                )}
+              </div>
+            </section>
+            <PrintReport results={scanStatus.results} scanId={scanStatus.scanId} />
+          </>
         )}
 
         {scanStatus && (scanStatus.skippedTargets.length > 0 || scanStatus.errors.length > 0) && (
           <section className="grid gap-4 lg:grid-cols-2 no-print">
-            {/* Targets dropped by the DNS/TCP pre-flight before scanning */}
+            {/* Targets dropped before scanning: invalid input, blocked network, or no open port */}
             {scanStatus.skippedTargets.length > 0 && (
               <IssueList
-                title="Target dilewati, tidak dapat dijangkau"
+                title="Skipped targets"
                 count={scanStatus.skippedTargets.length}
-                items={scanStatus.skippedTargets.map((item) => ({ label: `${item.target}:`, text: item.reason, mono: true }))}
+                items={[...scanStatus.skippedTargets]
+                  // Same reasons sit together, so one fix covers a block of lines
+                  .sort((a, b) => a.reason.localeCompare(b.reason))
+                  .map((item) => ({ label: `${item.target}:`, text: item.reason, mono: true }))}
               />
             )}
 
             {/* Modules that crashed or timed out */}
             {scanStatus.errors.length > 0 && (
               <IssueList
-                title="Modul dengan kendala"
+                title="Modules with problems"
                 count={scanStatus.errors.length}
                 tone="warning"
                 items={scanStatus.errors.map((err) => ({ label: `${err.module}:`, text: err.message }))}
@@ -296,7 +363,6 @@ function App() {
           <div>
             SecVal <span className="font-mono">v0.1.0</span>
           </div>
-          <div>Gunakan hanya pada target yang memiliki otorisasi pengujian</div>
         </div>
       </footer>
     </div>

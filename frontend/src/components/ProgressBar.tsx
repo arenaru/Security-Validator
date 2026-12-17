@@ -1,21 +1,21 @@
 import { useEffect, useState } from 'react'
-import { Loader2, RotateCcw } from 'lucide-react'
+import { Loader2 } from 'lucide-react'
 import type { Progress, ScanStatus } from '../types'
 import { StatusDot } from './StatusDot'
+import { plural } from '../utils/plural'
 
 interface ProgressBarProps {
   progress: Progress
   status: ScanStatus
   scanId?: string
-  onReset?: () => void
 }
 
 const STATUS_LABEL: Record<ScanStatus, string> = {
-  pending: 'Dalam antrean',
-  running: 'Memindai',
-  done: 'Selesai',
-  partial: 'Selesai sebagian',
-  failed: 'Gagal',
+  pending: 'Queued',
+  running: 'Scanning',
+  done: 'Done',
+  partial: 'Partially done',
+  failed: 'Failed',
 }
 
 // The fill stays neutral-accent while work is in flight; only a finished scan takes a semantic color
@@ -37,10 +37,8 @@ export function ProgressBar({
   progress,
   status,
   scanId,
-  onReset,
 }: ProgressBarProps) {
   const percent = Math.min(100, Math.max(0, progress.percent))
-  const isFinished = status === 'done' || status === 'partial' || status === 'failed'
   const isScanning = status === 'pending' || status === 'running'
   const [elapsedSeconds, setElapsedSeconds] = useState(0)
 
@@ -60,7 +58,8 @@ export function ProgressBar({
     <section className="card px-5 py-4 space-y-3" aria-label="Scan progress">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="flex items-center gap-x-4 gap-y-1 flex-wrap text-[13px]">
-          <span className="inline-flex items-center gap-2 font-medium text-fg">
+          {/* Announced when it changes, so screen-reader users hear the scan finish */}
+          <span className="inline-flex items-center gap-2 font-medium text-fg" role="status" aria-live="polite">
             {status === 'running' ? (
               <Loader2 size={14} className="animate-spin text-accent" aria-hidden="true" />
             ) : (
@@ -70,12 +69,12 @@ export function ProgressBar({
           </span>
 
           <span className="text-fg-2 tabular-nums">
-            {progress.completedModules} dari {progress.totalModules} modul
+            {progress.completedModules} of {plural(progress.totalModules, 'module')}
           </span>
 
           {progress.totalBatches > 1 && (
             <span className="text-fg-2 tabular-nums">
-              Batch {Math.min(progress.completedBatches + 1, progress.totalBatches)} dari {progress.totalBatches}
+              Batch {Math.min(progress.completedBatches + 1, progress.totalBatches)} of {progress.totalBatches}
             </span>
           )}
 
@@ -83,22 +82,24 @@ export function ProgressBar({
         </div>
 
         <div className="flex items-center gap-4 shrink-0">
-          <span className="font-mono text-xs text-fg-3 tabular-nums" title="Waktu berjalan">
+          <span className="font-mono text-xs text-fg-3 tabular-nums" title="Elapsed time">
             {formatTime(elapsedSeconds)}
           </span>
           <span className="font-mono text-sm font-medium text-fg tabular-nums w-10 text-right">
             {Math.round(percent)}%
           </span>
-          {onReset && isFinished && (
-            <button type="button" onClick={onReset} className="btn-link" title="Reset dan lakukan pengujian baru">
-              <RotateCcw size={14} aria-hidden="true" />
-              Scan baru
-            </button>
-          )}
         </div>
       </div>
 
-      <div className="h-1 overflow-hidden rounded-full bg-ink-800">
+      <div
+        className="h-1 overflow-hidden rounded-full bg-ink-800"
+        role="progressbar"
+        aria-label="Scan progress"
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={Math.round(percent)}
+        aria-valuetext={`${Math.round(percent)}%, ${STATUS_LABEL[status]}`}
+      >
         <div
           className={`h-full w-full origin-left rounded-full transition-transform duration-300 ease-out ${FILL_CLASS[status]}`}
           style={{ transform: `scaleX(${percent / 100})` }}

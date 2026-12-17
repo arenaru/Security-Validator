@@ -1,17 +1,18 @@
 import { memo, useState, useMemo } from 'react'
 import {
   ArrowUpRight,
-  Check,
   ChevronDown,
   ChevronUp,
   ChevronsUpDown,
-  Copy,
   Search,
   X,
 } from 'lucide-react'
 import type { ReactNode } from 'react'
 import type { ModuleResult } from '../types'
 import { STATUS_DOT_CLASS, StatusDot, sentenceCase } from './StatusDot'
+import { plural } from '../utils/plural'
+import { SEVERITY_LABEL, sortModuleNames } from '../utils/findings'
+import { rovingKeyDown } from '../utils/roving'
 
 interface ResultsTableProps {
   results: Record<string, ModuleResult[]>
@@ -152,7 +153,7 @@ function renderMissingHeaders(val: unknown) {
   const headers = text.split(',').map((h) => h.trim()).filter(Boolean)
   return (
     <div className="space-y-1">
-      <span className="text-sev-insecure tabular-nums">{headers.length} hilang</span>
+      <span className="text-sev-insecure tabular-nums">{headers.length} missing</span>
       <p className="font-mono text-xs text-fg-2 leading-5 break-words">{headers.join(' · ')}</p>
     </div>
   )
@@ -174,12 +175,20 @@ function getColumnsForModule(moduleName: string): ColumnDef[] {
     className: 'min-w-[120px]',
     sortable: true,
     sortValue: (item) => STATUS_PRIORITY[item.status.toUpperCase()] ?? 0,
-    render: (item) => (
-      <span className="inline-flex items-center gap-2 whitespace-nowrap text-fg">
-        <StatusDot status={item.status} />
-        {sentenceCase(getStatusLabel(item))}
-      </span>
-    ),
+    // One vocabulary everywhere (Insecure / Warning / Secure...); the module's own word stays as a tooltip
+    render: (item) => {
+      const moduleWord = sentenceCase(getStatusLabel(item))
+      const label = SEVERITY_LABEL[item.status]
+      return (
+        <span
+          className="inline-flex items-center gap-2 whitespace-nowrap text-fg"
+          title={moduleWord.toLowerCase() !== label.toLowerCase() ? `Reported as: ${moduleWord}` : undefined}
+        >
+          <StatusDot status={item.status} />
+          {label}
+        </span>
+      )
+    },
   }
 
   if (moduleName === 'SSL Certificate Check') {
@@ -189,17 +198,17 @@ function getColumnsForModule(moduleName: string): ColumnDef[] {
       statusCol,
       {
         key: 'sisa_hari',
-        header: 'Sisa Hari',
+        header: 'Days Left',
         className: 'min-w-[120px]',
         sortable: true,
-        sortValue: (item) => Number(normalizeCell(getRaw(item, 'Sisa Hari'))),
+        sortValue: (item) => Number(normalizeCell(getRaw(item, 'Days Left'))),
         render: (item) => {
-          const sisa = normalizeCell(getRaw(item, 'Sisa Hari'))
+          const daysLeft = normalizeCell(getRaw(item, 'Days Left'))
           // Colour follows the backend verdict, so UI and report use one threshold
           const tone = item.status === 'insecure' ? 'text-sev-insecure' : item.status === 'warning' ? 'text-sev-warning' : 'text-fg'
           return (
             <span className={`font-mono tabular-nums ${tone}`}>
-              {sisa !== '-' ? `${sisa} hari` : '-'}
+              {daysLeft !== '-' ? plural(Number(daysLeft), 'day') : '-'}
             </span>
           )
         },
@@ -327,7 +336,7 @@ function getColumnsForModule(moduleName: string): ColumnDef[] {
       { key: 'payload', header: 'Trigger / Payload', className: 'min-w-[220px]', sortable: true, sortValue: (item) => getPayload(item), render: (item) => <span className="text-fg-2 font-mono text-xs break-all">{getPayload(item)}</span> },
       {
         key: 'bukti_error',
-        header: 'Bukti Error',
+        header: 'Error Evidence',
         className: 'min-w-[320px]',
         sortable: true,
         sortValue: (item) => normalizeCell(getRaw(item, 'finding', 'Finding', 'Error', 'error') ?? item.details),
@@ -386,16 +395,26 @@ const SUMMARY_LABEL: Record<SummaryKey, string> = {
   error: 'Error',
 }
 
+function tabId(moduleName: string): string {
+  return `module-tab-${moduleName.replace(/[^a-z0-9]+/gi, '-').toLowerCase()}`
+}
+
+/** The target column stays visible while a wide table scrolls sideways (mostly on phones). */
+function isStickyColumn(column: ColumnDef, index: number): boolean {
+  return index === 1 && (column.key === 'target' || column.key === 'url')
+}
+
 // Memoised: the parent re-renders on every poll, but results only change when a module finishes
 export const ResultsTable = memo(function ResultsTable({ results }: ResultsTableProps) {
   const [selectedModule, setSelectedModule] = useState<string | null>(null)
   const [moduleSearch, setModuleSearch] = useState('')
   const [sortByModule, setSortByModule] = useState<Record<string, SortState>>({})
-  const [selectedRowsByModule, setSelectedRowsByModule] = useState<Record<string, number[]>>({})
-  const [selectionAnchorByModule, setSelectionAnchorByModule] = useState<Record<string, number>>({})
-  const [copied, setCopied] = useState(false)
 
-  const moduleEntries = useMemo(() => Object.entries(results), [results])
+  // Same order as the scan form, not the order modules happened to finish
+  const moduleEntries = useMemo(
+    () => sortModuleNames(Object.keys(results)).map((name) => [name, results[name]] as [string, ModuleResult[]]),
+    [results],
+  )
   const activeModuleName = moduleEntries.some(([moduleName]) => moduleName === selectedModule)
     ? selectedModule!
     : moduleEntries[0]?.[0]
@@ -406,8 +425,6 @@ export const ResultsTable = memo(function ResultsTable({ results }: ResultsTable
 
   const activeColumns = useMemo(() => getColumnsForModule(activeModuleName ?? ''), [activeModuleName])
   const activeSortState = sortByModule[activeModuleName ?? '']
-  const selectedRows = selectedRowsByModule[activeModuleName ?? ''] ?? []
-  const selectedRowSet = new Set(selectedRows)
 
   const getModuleSummary = (items: ModuleResult[]) => {
     return items.reduce(
@@ -445,8 +462,6 @@ export const ResultsTable = memo(function ResultsTable({ results }: ResultsTable
     })
   }, [filteredItems, activeSortState, activeColumns])
 
-  const allRowsSelected = sortedRows.length > 0 && sortedRows.every((row) => selectedRowSet.has(row.originalIndex))
-
   const toggleSort = (column: ColumnDef) => {
     if (!column.sortable || !activeModuleName) return
 
@@ -461,64 +476,14 @@ export const ResultsTable = memo(function ResultsTable({ results }: ResultsTable
     })
   }
 
-  const toggleRowSelection = (originalIndex: number, sortedIndex: number, selectRange: boolean) => {
-    if (!activeModuleName) return
-
-    setSelectedRowsByModule((previous) => {
-      const current = previous[activeModuleName] ?? []
-      const anchor = selectionAnchorByModule[activeModuleName]
-
-      const anchorSortedIndex = sortedRows.findIndex((row) => row.originalIndex === anchor)
-
-      // A filtered-out anchor has no position, so fall back to a single toggle
-      if (selectRange && anchorSortedIndex !== -1) {
-        const firstIndex = Math.min(anchorSortedIndex, sortedIndex)
-        const lastIndex = Math.max(anchorSortedIndex, sortedIndex)
-        const range = sortedRows.slice(firstIndex, lastIndex + 1).map((row) => row.originalIndex)
-        const next = current.includes(originalIndex)
-          ? current.filter((index) => !range.includes(index))
-          : [...new Set([...current, ...range])]
-        return { ...previous, [activeModuleName]: next }
-      }
-
-      const next = current.includes(originalIndex)
-        ? current.filter((index) => index !== originalIndex)
-        : [...current, originalIndex]
-      return { ...previous, [activeModuleName]: next }
-    })
-    setSelectionAnchorByModule((previous) => ({ ...previous, [activeModuleName]: originalIndex }))
-    setCopied(false)
-  }
-
-  const toggleAllRows = () => {
-    if (!activeModuleName) return
-
-    const visible = sortedRows.map((row) => row.originalIndex)
-    setSelectedRowsByModule((previous) => {
-      const current = previous[activeModuleName] ?? []
-      const next = allRowsSelected
-        ? current.filter((index) => !visible.includes(index))
-        : [...new Set([...current, ...visible])]
-      return { ...previous, [activeModuleName]: next }
-    })
-    setSelectionAnchorByModule((previous) => ({ ...previous, [activeModuleName]: visible[0] ?? 0 }))
-    setCopied(false)
-  }
-
-  const copySelectedUrls = async () => {
-    const urls = selectedRows
-      .map((index) => getUrl(activeItems[index]))
-      .filter((url) => url !== '-')
-
-    if (!urls.length) return
-
-    await navigator.clipboard.writeText(urls.join('\n'))
-    setCopied(true)
-    setTimeout(() => setCopied(false), 2000)
+  const moduleNames = moduleEntries.map(([name]) => name)
+  const selectModule = (name: string) => {
+    setSelectedModule(name)
+    setModuleSearch('')
   }
 
   if (moduleEntries.length === 0) {
-    return <div className="card p-8 text-center text-[13px] text-fg-2">Belum ada modul yang selesai dipindai</div>
+    return <div className="card p-8 text-center text-[13px] text-fg-2">No modules have finished yet</div>
   }
 
   const activeSummary = getModuleSummary(activeItems)
@@ -531,14 +496,11 @@ export const ResultsTable = memo(function ResultsTable({ results }: ResultsTable
     <div className="space-y-4">
       {/* Module selector: dropdown on mobile, tabs on desktop */}
       <div className="sm:hidden">
-        <label className="sr-only" htmlFor="module-select">Modul</label>
+        <label className="sr-only" htmlFor="module-select">Module</label>
         <select
           id="module-select"
           value={activeModuleName}
-          onChange={(e) => {
-            setSelectedModule(e.target.value)
-            setModuleSearch('')
-          }}
+          onChange={(e) => selectModule(e.target.value)}
           className="input-field"
         >
           {moduleEntries.map(([name, items]) => (
@@ -549,8 +511,9 @@ export const ResultsTable = memo(function ResultsTable({ results }: ResultsTable
         </select>
       </div>
 
-      <div className="hidden sm:flex items-center gap-1 overflow-x-auto pb-1" role="tablist" aria-label="Modul">
-        {moduleEntries.map(([name, items]) => {
+      {/* Wraps instead of scrolling, so no module is hidden off-screen */}
+      <div className="hidden sm:flex flex-wrap items-center gap-1" role="tablist" aria-label="Modules">
+        {moduleEntries.map(([name, items], position) => {
           const summary = getModuleSummary(items)
           const isActive = name === activeModuleName
           const hasInsecure = (summary.insecure ?? 0) > 0
@@ -560,21 +523,25 @@ export const ResultsTable = memo(function ResultsTable({ results }: ResultsTable
             <button
               key={name}
               type="button"
+              id={tabId(name)}
               role="tab"
               aria-selected={isActive}
-              onClick={() => {
-                setSelectedModule(name)
-                setModuleSearch('')
-              }}
+              aria-controls="module-panel"
+              tabIndex={isActive ? 0 : -1}
+              onClick={() => selectModule(name)}
+              onKeyDown={(event) => rovingKeyDown(event, moduleNames, position, selectModule)}
               className={`focus-ring shrink-0 h-8 px-3 rounded-lg border text-[13px] inline-flex items-center gap-2 transition-colors duration-150 ease-out ${
                 isActive
                   ? 'bg-ink-800 border-white/[0.08] text-fg shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]'
                   : 'border-transparent text-fg-2 hover:bg-ink-850 hover:text-fg'
               }`}
             >
-              {hasInsecure && <StatusDot status="insecure" title="Ada temuan insecure" />}
-              {!hasInsecure && hasWarning && <StatusDot status="warning" title="Ada temuan warning" />}
+              {hasInsecure && <StatusDot status="insecure" />}
+              {!hasInsecure && hasWarning && <StatusDot status="warning" />}
               <span>{name}</span>
+              {/* The dot is colour only; say it in words for screen readers */}
+              {hasInsecure && <span className="sr-only">, has insecure findings</span>}
+              {!hasInsecure && hasWarning && <span className="sr-only">, has warnings</span>}
               <span className="font-mono text-xs text-fg-3 tabular-nums">{items.length}</span>
             </button>
           )
@@ -582,52 +549,42 @@ export const ResultsTable = memo(function ResultsTable({ results }: ResultsTable
       </div>
 
       {activeModuleName && (
-        <section className="card overflow-hidden">
+        <section
+          id="module-panel"
+          role="tabpanel"
+          aria-labelledby={tabId(activeModuleName)}
+          className="card overflow-hidden"
+        >
           <div className="border-b border-white/[0.08] px-5 py-4 space-y-3">
             <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
               <h3 className="flex items-baseline gap-3 text-base font-medium text-fg">
                 {activeModuleName}
-                <span className="font-mono text-xs font-normal text-fg-3 tabular-nums">{activeItems.length} hasil</span>
+                <span className="font-mono text-xs font-normal text-fg-3 tabular-nums">{plural(activeItems.length, 'result')}</span>
               </h3>
 
-              <div className="flex items-center gap-2 flex-wrap">
-                <div className="relative">
+              <div className="flex items-center gap-2 flex-wrap w-full md:w-auto">
+                <div className="relative w-full md:w-52">
                   <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-fg-3" aria-hidden="true" />
                   <input
                     type="text"
                     value={moduleSearch}
                     onChange={(e) => setModuleSearch(e.target.value)}
                     placeholder="Filter"
-                    aria-label="Filter tabel"
-                    className="input-field h-8 py-0 pl-8 pr-8 w-52"
+                    aria-label="Filter table"
+                    className="input-field h-10 sm:h-8 py-0 pl-8 pr-8"
                   />
                   {moduleSearch && (
                     <button
                       type="button"
                       onClick={() => setModuleSearch('')}
-                      aria-label="Hapus filter"
-                      className="focus-ring absolute right-2 top-1/2 -translate-y-1/2 rounded text-fg-3 hover:text-fg"
+                      aria-label="Clear filter"
+                      className="focus-ring absolute right-1 top-1/2 inline-flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded text-fg-3 hover:text-fg"
                     >
                       <X size={14} />
                     </button>
                   )}
                 </div>
 
-                <button
-                  type="button"
-                  onClick={copySelectedUrls}
-                  disabled={selectedRows.length === 0}
-                  className="btn-secondary"
-                  title="Salin URL yang dicentang"
-                >
-                  {copied ? (
-                    <Check size={16} className="text-sev-secure" aria-hidden="true" />
-                  ) : (
-                    <Copy size={16} className="text-fg-2" aria-hidden="true" />
-                  )}
-                  <span>{copied ? 'Tersalin' : 'Salin target'}</span>
-                  {!copied && <span className="font-mono text-xs text-fg-3 tabular-nums">{selectedRows.length}</span>}
-                </button>
               </div>
             </div>
 
@@ -660,21 +617,14 @@ export const ResultsTable = memo(function ResultsTable({ results }: ResultsTable
             <table className="w-full text-[13px] text-left">
               <thead className="bg-ink-950 border-b border-white/[0.08] text-xs text-fg-3">
                 <tr>
-                  <th className="w-10 px-4 py-2 text-center font-normal">
-                    <input
-                      type="checkbox"
-                      checked={allRowsSelected}
-                      onChange={toggleAllRows}
-                      aria-label="Pilih semua baris"
-                      className="checkbox"
-                    />
-                  </th>
                   {activeColumns.map((column, index) => {
                     const isSorted = activeSortState?.key === column.key
                     return (
                       <th
                         key={`${activeModuleName}-head-${index}`}
-                        className={`px-4 py-2 font-normal ${(column.className || '').replace(/\bfont-mono\b/g, '')}`}
+                        className={`px-4 py-2 font-normal ${(column.className || '').replace(/\bfont-mono\b/g, '')} ${
+                          isStickyColumn(column, index) ? 'sticky left-0 z-10 bg-ink-950' : ''
+                        }`}
                         aria-sort={isSorted ? (activeSortState.direction === 'asc' ? 'ascending' : 'descending') : undefined}
                       >
                         {column.sortable ? (
@@ -707,33 +657,17 @@ export const ResultsTable = memo(function ResultsTable({ results }: ResultsTable
               <tbody className="divide-y divide-white/[0.06]">
                 {sortedRows.length > 0 ? (
                   sortedRows.map((row, index) => {
-                    const isSelected = selectedRowSet.has(row.originalIndex)
                     return (
                       <tr
                         key={row.originalIndex}
-                        className={`align-top transition-colors duration-150 ease-out ${
-                          isSelected ? 'bg-accent/[0.08]' : 'hover:bg-white/[0.02]'
-                        }`}
+                        className="align-top transition-colors duration-150 ease-out hover:bg-white/[0.02]"
                       >
-                        <td className="px-4 py-3 text-center">
-                          <input
-                            type="checkbox"
-                            checked={isSelected}
-                            onChange={(event) =>
-                              toggleRowSelection(
-                                row.originalIndex,
-                                index,
-                                event.nativeEvent instanceof MouseEvent && event.nativeEvent.shiftKey
-                              )
-                            }
-                            aria-label={`Select ${getUrl(row.item)}`}
-                            className="checkbox"
-                          />
-                        </td>
                         {activeColumns.map((column, columnIndex) => (
                           <td
                             key={`${activeModuleName}-row-${index}-col-${columnIndex}`}
-                            className={`px-4 py-3 ${column.className || ''}`}
+                            className={`px-4 py-3 ${column.className || ''} ${
+                              isStickyColumn(column, columnIndex) ? 'sticky left-0 z-10 bg-ink-850' : ''
+                            }`}
                           >
                             {column.render(row.item, row.originalIndex)}
                           </td>
@@ -743,8 +677,8 @@ export const ResultsTable = memo(function ResultsTable({ results }: ResultsTable
                   })
                 ) : (
                   <tr>
-                    <td colSpan={activeColumns.length + 1} className="p-8 text-center text-fg-3">
-                      {moduleSearch ? 'Tidak ada baris yang cocok dengan filter' : 'Tidak ada data untuk modul ini'}
+                    <td colSpan={activeColumns.length} className="p-8 text-center text-fg-3">
+                      {moduleSearch ? 'No rows match the filter' : 'No data for this module'}
                     </td>
                   </tr>
                 )}

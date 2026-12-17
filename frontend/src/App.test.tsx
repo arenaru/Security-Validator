@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import App from './App'
 import { ApiError, scanApi } from './api/client'
 import type { ScanStatusResponse } from './types'
@@ -21,7 +21,7 @@ afterEach(() => {
 function startScan() {
   render(<App />)
   fireEvent.change(screen.getByLabelText('Target'), { target: { value: 'down.test' } })
-  fireEvent.click(screen.getByRole('button', { name: /Mulai uji keamanan/ }))
+  fireEvent.click(screen.getByRole('button', { name: /Start security scan/ }))
 }
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
@@ -38,7 +38,7 @@ describe('App', () => {
     const poll = vi.spyOn(scanApi, 'getScanStatus').mockRejectedValue(new ApiError('missing', 404))
     startScan()
 
-    expect(await screen.findByText(/Scan tidak ditemukan di server/, {}, { timeout: 3000 })).toBeTruthy()
+    expect(await screen.findByText(/Scan not found on the server/, {}, { timeout: 3000 })).toBeTruthy()
     await wait(1500)
     expect(poll).toHaveBeenCalledTimes(1)
   })
@@ -49,10 +49,10 @@ describe('App', () => {
     vi.stubGlobal('confirm', confirm)
     startScan()
 
-    fireEvent.click(await screen.findByRole('button', { name: /Scan baru/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /New scan/ }))
 
     expect(confirm).toHaveBeenCalled()
-    expect(screen.queryByText('1 target dipindai')).not.toBeNull()
+    expect(screen.queryByText('1 target scanned')).not.toBeNull()
     vi.unstubAllGlobals()
   })
 
@@ -62,7 +62,7 @@ describe('App', () => {
     vi.stubGlobal('confirm', vi.fn().mockReturnValue(true))
     startScan()
 
-    fireEvent.click(await screen.findByRole('button', { name: /Scan baru/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /New scan/ }))
 
     expect(cancel).toHaveBeenCalledWith('abc')
     vi.unstubAllGlobals()
@@ -90,7 +90,41 @@ describe('App', () => {
     vi.spyOn(scanApi, 'getScanStatus').mockResolvedValue(failed)
     startScan()
 
-    const download = await screen.findByRole('button', { name: /Unduh Excel/ }, { timeout: 3000 })
+    const download = await screen.findByRole('button', { name: /Download Excel/ }, { timeout: 3000 })
     expect((download as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('shows why the scan cannot start next to the field instead of disabling the button', () => {
+    render(<App />)
+    const start = screen.getByRole('button', { name: /Start security scan/ })
+    expect((start as HTMLButtonElement).disabled).toBe(false)
+
+    fireEvent.click(start)
+
+    expect(screen.getByRole('alert').textContent).toMatch(/Add at least one domain or URL/)
+    expect(document.activeElement).toBe(screen.getByLabelText('Target'))
+  })
+
+  it('flags lines the server would skip before the scan starts', () => {
+    render(<App />)
+    fireEvent.change(screen.getByLabelText('Target'), { target: { value: 'example.com\nexample.com:8443' } })
+
+    expect(screen.getByText("1 line won't be scanned")).toBeTruthy()
+    expect(screen.getByText('example.com:8443')).toBeTruthy()
+  })
+
+  it('opens finished results grouped by target', async () => {
+    const done: ScanStatusResponse = {
+      ...finishedWithoutResults, skippedTargets: [],
+      results: { 'HSTS Security Check': [{ module: 'HSTS Security Check', target: 'https://down.test', status: 'insecure', details: 'HSTS missing' }] },
+    }
+    vi.spyOn(scanApi, 'getScanStatus').mockResolvedValue(done)
+    startScan()
+
+    const row = await screen.findByRole('button', { name: 'down.test' }, { timeout: 3000 })
+    fireEvent.click(row)
+    // Scoped to the on-screen view; the print-only report repeats the same text
+    expect(within(screen.getByRole('tabpanel')).getByText('HSTS missing')).toBeTruthy()
+    expect(document.title).toBe('Done · SecVal')
   })
 })

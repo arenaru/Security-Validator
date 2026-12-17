@@ -7,7 +7,7 @@ export const STATUS_DOT_CLASS: Record<string, string> = {
   failed: 'bg-sev-insecure',
   warning: 'bg-sev-warning',
   partial: 'bg-sev-warning',
-  pending: 'bg-sev-warning',
+  pending: 'bg-fg-3',
   secure: 'bg-sev-secure',
   valid: 'bg-sev-secure',
   done: 'bg-sev-secure',
